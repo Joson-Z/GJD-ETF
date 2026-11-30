@@ -1,0 +1,84 @@
+import logging
+from datetime import date, timedelta
+
+from .core import Settings, local_now
+
+LOG = logging.getLogger(__name__)
+ONE_DAY = timedelta(days=1)
+# 上交所和深交所公布的年度安排。周末由 is_open 处理。
+OFFICIAL = {
+    2025: ("01-01", "01-28/02-04", "04-04/04-06", "05-01/05-05", "05-31/06-02", "10-01/10-08"),
+    2026: ("01-01/01-03", "02-15/02-23", "04-04/04-06", "05-01/05-05", "06-19/06-21",
+           "09-25/09-27", "10-01/10-07"),
+}
+
+
+class CalendarUnavailable(RuntimeError):
+    pass
+
+
+def official_days() -> dict[int, set[date]]:
+    years = {}
+    for year, holidays in OFFICIAL.items():
+        closed = set()
+        for holiday in holidays:
+            first, _, last = holiday.partition("/")
+            start = date.fromisoformat(f"{year}-{first}")
+            end = date.fromisoformat(f"{year}-{last or first}")
+            closed.update(start + ONE_DAY * offset for offset in range((end - start).days + 1))
+        years[year] = closed
+    return years
+
+
+class TradingCalendar:
+    def __init__(self, db, settings: Settings):
+        self.db = db
+        self.settings = settings
+        self.official = official_days()
+        self.remote_days = {date.fromisoformat(row[0]) for row in db.execute("SELECT day FROM trade_days")}
+        self.remote_start = min(self.remote_days, default=date.max)
+        self.remote_end = max(self.remote_days, default=date.min)
+        self.refresh_attempted = False
+
+    def refresh(self) -> None:
+        self.refresh_attempted = True
+        try:
+            import akshare as ak
+
+            new_days = {date.fromisoformat(str(value)[:10]) for value in ak.calendar_trade_date_hist_sina()["trade_date"]}
+            if not new_days:
+                raise ValueError("交易日历为空")
+        except Exception as exc:
+            LOG.warning("新浪交易日历刷新失败 (%s)", type(exc).__name__)
+            return
+        self.remote_days = new_days
+        self.remote_start, self.remote_end = min(new_days), max(new_days)
+        with self.db:
+            self.db.execute("DELETE FROM trade_days")
+            self.db.executemany("INSERT INTO trade_days VALUES (?)", ((day.isoformat(),) for day in new_days))
+
+    def is_open(self, day: date) -> bool:
+        if day in self.settings.extra_open:
+            return True
+        if day in self.settings.extra_closed or day.weekday() >= 5:
+            return False
+        if day.year in self.official:
+            return day not in self.official[day.year]
+        # Future dates use the calendar only if it contains a later session or this session.
+        possibly_stale = self.remote_end < day + timedelta(days=15)
+        if not self.refresh_attempted and possibly_stale and day >= local_now().date() - timedelta(days=60):
+            self.refresh()
+        if not self.refresh_attempted and not self.remote_days:
+            self.refresh()
+        if self.remote_start <= day <= self.remote_end:
+            return day in self.remote_days
+        raise CalendarUnavailable(f"交易日历未覆盖 {day.isoformat()}")
+
+    def previous(self, day: date, count: int) -> list[date]:
+        history = []
+        cursor = day
+        while len(history) < count:
+            cursor -= ONE_DAY
+            if self.is_open(cursor):
+                history.append(cursor)
+        return history

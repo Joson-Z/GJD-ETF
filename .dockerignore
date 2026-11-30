@@ -1,0 +1,10 @@
+.git
+.env
+.vendor
+.venv
+**/__pycache__
+data
+monitor.local.toml
+QQRBOOT.txt
+PushPlusTK.txt
+gongsimiyao.pem
