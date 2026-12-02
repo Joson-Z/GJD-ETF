@@ -15,6 +15,36 @@ USER_ID = re.compile(r"[A-Za-z0-9_-]{16,128}")
 PAIR_CODE = re.compile(r"ETF-[0-9A-F]{8}")
 ASYNC_ACCEPTED = {304023, 304024}
 
+REPORT_HEADINGS = {
+    "机构披露", "历史重仓ETF份额观察", "最近可核验持仓", "持仓方向", "持仓净值核对", "回撤观察", "回撤候选连续跟踪",
+    "异动后续走势", "ETF 五分钟异动", "上一交易日 ETF 五分钟异动", "全天 ETF 五分钟重点",
+}
+
+
+def format_report(content: str) -> str:
+    lines = []
+    hidden_section = False
+    for line in content.splitlines():
+        heading, separator, detail = line.partition("｜")
+        if heading in REPORT_HEADINGS:
+            hidden_section = heading in {"持仓净值核对", "异动后续走势"}
+            if hidden_section:
+                continue
+            if lines and lines[-1]:
+                lines.append("")
+            lines.append(f"【{heading}】")
+            if separator:
+                lines.append(detail)
+        elif hidden_section:
+            continue
+        elif line.startswith(("公告覆盖受限", "行情缺失时段数", "窗口末线暂缺", "行情采集异常")):
+            lines.append("⚠ " + line)
+        elif line.endswith(("｜价格上涨", "｜价格下跌")):
+            lines.append(line.replace("｜价格上涨", "｜↑ 上涨").replace("｜价格下跌", "｜↓ 下跌"))
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
 
 class QQBot:
     channel = "qq"
@@ -86,6 +116,8 @@ class QQBot:
             lines = [line.partition(" · https://")[0] for line in content.splitlines()]
             if lines != content.splitlines():
                 content = "\n".join(lines) + "\n公告原文链接保留在归档简报中。"
+        if title.startswith("国家队 ETF 简报｜"):
+            content = format_report(content)
         try:
             authorization = self.authorization()
         except PushError as exc:

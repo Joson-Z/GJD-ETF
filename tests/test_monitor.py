@@ -156,6 +156,7 @@ class MonitorTests(unittest.TestCase):
                 patch("etf_monitor.__main__.local_now", side_effect=lambda: now),
                 patch("etf_monitor.__main__.time.sleep", side_effect=advance),
                 patch("etf_monitor.__main__.check_notices", side_effect=fake_notices),
+                patch("etf_monitor.__main__.check_nav", return_value=[]),
                 patch("etf_monitor.__main__.check_delivery_receipts", side_effect=fake_receipts),
                 patch.object(market, "make_provider", return_value=FakeMarket()),
                 patch.object(push.PushPlus, "from_env", return_value=FakeWechat()),

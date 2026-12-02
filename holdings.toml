@@ -1,0 +1,53 @@
+# 填写本人实际持有的六位代码和份额类别后才采集，禁止从简称猜测 A/C。
+# nav_url 必须是基金公司官方净值表页面。当前表格适配器已核对华夏官网结构：
+# https://www.chinaamc.com.cn/product/fundLishijingzhi.do?fundcode=实际代码
+# 其他公司若不返回标准 HTML 净值表，需补对应适配器，失败会在日志标明。
+[[funds]]
+name = "天弘中证人工智能C"
+code = "011840"
+proxy = "人工智能"
+nav_url = ""
+
+[[funds]]
+name = "德邦半导体产业混合发起式C"
+code = "014320"
+proxy = "半导体"
+nav_url = "https://www.dbfund.com.cn/products/index.html"
+
+[[funds]]
+name = "东方阿尔法科技智选混合发起C"
+code = "025500"
+proxy = "半导体"
+nav_url = "https://www.dfa66.com/dfaets/product/index.html"
+
+[[funds]]
+name = "华夏科创半导体材料设备ETF联接C"
+code = "024418"
+proxy = "半导体设备材料"
+nav_url = "https://www.chinaamc.com.cn/product/fundLishijingzhi.do?fundcode=024418"
+
+[[funds]]
+name = "华夏有色金属ETF联接C"
+code = "016708"
+proxy = "有色金属"
+nav_url = "https://www.chinaamc.com.cn/product/fundLishijingzhi.do?fundcode=016708"
+
+[[funds]]
+name = "易方达黄金ETF联接C"
+code = "002963"
+proxy = "黄金"
+nav_url = ""
+
+[[funds]]
+name = "摩根纳斯达克100指数(QDII)人民币C"
+code = "019173"
+proxy = "纳斯达克100"
+nav_url = ""
+code_source_url = "https://www.cifm.com/fund/019173/"
+
+[[funds]]
+name = "摩根标普500指数(QDII)人民币C"
+code = "019305"
+proxy = "标普500"
+nav_url = ""
+code_source_url = "https://www.cifm.com/fund/019305/"

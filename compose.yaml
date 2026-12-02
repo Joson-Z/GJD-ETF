@@ -14,6 +14,7 @@ services:
     volumes:
       - monitor-data:/data
       - ./monitor.toml:/app/monitor.toml:ro
+      - ./holdings.toml:/app/holdings.toml:ro
     init: true
 
 volumes:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 from .core import FIVE_MINUTES, REPORT_WINDOWS, at
+from .ledger import holding_lines
 from .market import Summary
 
 
@@ -34,7 +35,8 @@ def available_events(db, day: date, slot: str, cutoff_days: int, live: bool, *, 
 
 def render(day: date, slot: str, summary: Summary, events, review_days: int | None,
            notice_errors: list[str], market_errors: list[str], *, previous_day: date | None = None,
-           full_day: Summary | None = None) -> tuple[str, str]:
+           full_day: Summary | None = None, watch: list[str] | None = None,
+           unit_lines: list[str] | None = None) -> tuple[str, str]:
     title = f"国家队 ETF 简报｜{day.isoformat()} {slot}"
     latest = summary.latest.strftime("%H:%M") if summary.latest else "暂无可用行情"
     if previous_day is not None:
@@ -63,6 +65,13 @@ def render(day: date, slot: str, summary: Summary, events, review_days: int | No
     if notice_errors:
         lines.append("公告覆盖受限｜" + "、".join(notice_errors))
 
+    if unit_lines:
+        lines.extend(["", *unit_lines])
+    holdings = holding_lines(day)
+    if holdings:
+        lines.extend(["", "最近可核验持仓", *holdings])
+    if watch:
+        lines.extend(["", *watch])
     lines.extend(["", heading])
     lines.extend(anomaly_lines(summary))
     if market_errors:

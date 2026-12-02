@@ -2,6 +2,7 @@
 .env
 .vendor
 .venv
+.deps
 **/__pycache__
 data
 monitor.local.toml

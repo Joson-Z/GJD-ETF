@@ -1,0 +1,83 @@
+[
+  {
+    "code": "510300",
+    "period": "2025-06-30",
+    "published": "2025-08-30",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202508291736534675_1.pdf",
+    "holdings": {
+      "中央汇金资产管理有限责任公司": 37858474974,
+      "中央汇金投资有限责任公司": 35654598859
+    }
+  },
+  {
+    "code": "510300",
+    "period": "2025-12-31",
+    "published": "2026-03-31",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202603301820868083_1.pdf",
+    "holdings": {
+      "中央汇金资产管理有限责任公司": 37858474974,
+      "中央汇金投资有限责任公司": 35654598859
+    }
+  },
+  {
+    "code": "510300",
+    "period": "2026-06-30",
+    "published": "2026-08-29",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202608291828684524_1.pdf",
+    "holdings": null
+  },
+  {
+    "code": "510310",
+    "period": "2025-06-30",
+    "published": "2025-08-30",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202508291736544826_1.pdf",
+    "holdings": {
+      "中央汇金资产管理有限责任公司": 28538696695,
+      "中央汇金投资有限责任公司": 27355388757
+    }
+  },
+  {
+    "code": "510310",
+    "period": "2025-12-31",
+    "published": "2026-03-31",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202603301820873936_1.pdf",
+    "holdings": {
+      "中央汇金资产管理有限责任公司": 28538696695,
+      "中央汇金投资有限责任公司": 27355388757
+    }
+  },
+  {
+    "code": "510310",
+    "period": "2026-06-30",
+    "published": "2026-08-31",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202608301828743058_1.pdf",
+    "holdings": null
+  },
+  {
+    "code": "159919",
+    "period": "2025-06-30",
+    "published": "2025-08-29",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202508281736044634_1.pdf",
+    "holdings": {
+      "中央汇金资产管理有限责任公司": 15954808069,
+      "中央汇金投资有限责任公司": 19543686916
+    }
+  },
+  {
+    "code": "159919",
+    "period": "2025-12-31",
+    "published": "2026-03-30",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202603291820838477_1.pdf",
+    "holdings": {
+      "中央汇金资产管理有限责任公司": 15954808069,
+      "中央汇金投资有限责任公司": 19543686916
+    }
+  },
+  {
+    "code": "159919",
+    "period": "2026-06-30",
+    "published": "2026-08-31",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202608301828737312_1.pdf",
+    "holdings": null
+  }
+]
