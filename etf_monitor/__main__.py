@@ -10,7 +10,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import market, notices, push, qq, report
+from . import followup, market, nav, notices, push, qq, report, rolling_units, southbound
+from .watch import watch_lines
 from .calendar import CalendarUnavailable, TradingCalendar
 from .core import (CLOSE, PREMARKET, REPORT_WINDOWS, WINDOWS, Settings, at, connect, environment_file,
                    local_now, session_ends)
@@ -29,6 +30,13 @@ def check_notices(settings: Settings, now: datetime) -> list[str]:
 def check_delivery_receipts(settings: Settings, client: push.PushPlus) -> None:
     with connect(settings.db_path) as db:
         push.reconcile(db, client)
+
+
+def check_nav(settings: Settings, now: datetime) -> list[str]:
+    with connect(settings.db_path) as db:
+        db.executescript(nav.SCHEMA)
+        rolling_units.collect(db, settings, now)
+        return nav.collect(db, nav.load(), now)
 
 
 def push_channel() -> str:
@@ -54,18 +62,29 @@ def quote_period(day: date, slot: str, history: list[date]):
 
 
 def render_report(db, settings: Settings, day: date, slot: str, history: list[date], events,
-                  review_days: int | None, coverage: list[str], issues: list[str]) -> tuple[str, str]:
+                  review_days: int | None, coverage: list[str], issues: list[str], *,
+                  southbound_lines: list[str] | None = None) -> tuple[str, str]:
     quote_day, quote_slot, baseline = quote_period(day, slot, history)
     summary = market.summarize(db, settings, quote_day, quote_slot, baseline,
                                full_day=slot == PREMARKET)
     full_day = market.summarize(db, settings, day, CLOSE, baseline, full_day=True) if slot == CLOSE else None
+    calendar = TradingCalendar(db, settings)
+    extra = followup.anomaly_lines(db, settings, quote_day, quote_slot,
+                                   [*summary.spikes, *(full_day.spikes if full_day else [])], calendar)
+    extra += followup.candidate_lines(db, settings, quote_day, calendar, quote_slot)
+    extra += nav.lines(db, settings, nav.load(), at(day, slot))
     return report.render(day, slot, summary, events, review_days, coverage, issues,
-                         previous_day=quote_day if slot == PREMARKET else None, full_day=full_day)
+                         previous_day=quote_day if slot == PREMARKET else None, full_day=full_day,
+                         unit_lines=rolling_units.lines(db, calendar, at(day, slot)),
+                         watch=[*watch_lines(db, settings, quote_day, quote_slot, baseline), '', *extra],
+                         southbound_lines=southbound_lines)
 
 
 def generate_live(db, settings: Settings, provider, day: date, slot: str,
                   notice_job: Future, history: list[date], *, mode: str,
                   fallback: market.MarketProvider | None = None) -> tuple[str, str]:
+    followup.initialize(db)
+    db.executescript(nav.SCHEMA)
     quote_day, quote_slot, baseline = quote_period(day, slot, history)
     codes = (market.missing_codes(db, settings, session_ends(quote_day), settings.codes)
              if slot == PREMARKET else None)
@@ -82,6 +101,9 @@ def generate_live(db, settings: Settings, provider, day: date, slot: str,
                 issues.extend(market.collect(db, settings, provider, day, slot, baseline, retry_codes,
                                              fallback=fallback))
     coverage = notice_job.result()
+    southbound_lines = None
+    if slot == PREMARKET and settings.southbound_watch:
+        southbound_lines = southbound.lines(southbound.latest(history), settings.southbound_watch)
     if issues:
         LOG.warning("%s %s 行情采集异常 %s", day, slot, "、".join(issues))
     if coverage:
@@ -91,7 +113,12 @@ def generate_live(db, settings: Settings, provider, day: date, slot: str,
         events = report.available_events(db, day, slot, settings.notice_days, True, mode=mode)
         recent = db.execute("SELECT 1 FROM reports WHERE mode=? LIMIT 1", (mode,)).fetchone()
         title, content = render_report(db, settings, day, slot, history, events,
-                                       None if recent else settings.notice_days, coverage, issues)
+                                       None if recent else settings.notice_days, coverage, issues,
+                                       southbound_lines=southbound_lines)
+        if slot == CLOSE:
+            window = market.summarize(db, settings, day, CLOSE, baseline)
+            full = market.summarize(db, settings, day, CLOSE, baseline, full_day=True)
+            followup.record_close(db, settings, day, baseline, [*window.spikes, *full.spikes])
         return report.persist(db, day, slot, local_now(), title, content, events, mode=mode)
 
 
@@ -119,8 +146,11 @@ def serve(db, settings: Settings) -> None:
     is_open = False
     history = []
     receipt_job = None
+    nav_job = None
+    next_nav_check = datetime.min
     with (ThreadPoolExecutor(max_workers=1) as notice_pool,
-          ThreadPoolExecutor(max_workers=1) as receipt_pool):
+          ThreadPoolExecutor(max_workers=1) as receipt_pool,
+          ThreadPoolExecutor(max_workers=1) as nav_pool):
         if not db.execute("SELECT 1 FROM reports WHERE mode=? LIMIT 1", (mode,)).fetchone():
             notice_pool.submit(check_notices, settings, local_now())
         while True:
@@ -131,6 +161,14 @@ def serve(db, settings: Settings) -> None:
                 completed.clear()
                 next_calendar_check = datetime.min
             try:
+                if nav_job is not None and nav_job.done():
+                    finished, nav_job = nav_job, None
+                    errors = finished.result()
+                    if errors:
+                        LOG.warning('官方净值采集受限｜%s', '、'.join(errors))
+                if (now.hour >= 20 or now.hour < 9) and nav_job is None and now >= next_nav_check:
+                    nav_job = nav_pool.submit(check_nav, settings, now)
+                    next_nav_check = now + timedelta(hours=1)
                 if now >= next_calendar_check:
                     calendar = TradingCalendar(db, settings)
                     is_open = calendar.is_open(day)
@@ -176,7 +214,7 @@ def serve(db, settings: Settings) -> None:
 
 
 def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: bool,
-            fetch_notices: bool, replay: bool) -> str:
+            fetch_notices: bool, replay: bool, *, fetch_southbound: bool = False) -> str:
     now = local_now()
     if day > now.date() or (day == now.date() and any(at(day, slot) > now for slot in slots)):
         raise ValueError("简报时点还未到达")
@@ -200,21 +238,30 @@ def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: b
     reported = set()
     for index, slot in enumerate(slots):
         existing = report.stored(db, day, slot)
-        if existing and not fetch_market and not fetch_notices and not replay:
+        refresh_southbound = slot == PREMARKET and fetch_southbound
+        if existing and not fetch_market and not fetch_notices and not replay and not refresh_southbound:
             title, content = existing
         else:
             events = [event for event in report.available_events(db, day, slot, settings.notice_days,
                                                                  day == now.date())
                       if event["event_id"] not in reported]
             reported.update(event["event_id"] for event in events)
+            southbound_lines = None
+            if slot == PREMARKET and settings.southbound_watch:
+                southbound_lines = (southbound.lines(southbound.latest(history), settings.southbound_watch)
+                                    if refresh_southbound else ["预览未刷新港交所盘后数据。"])
             title, content = render_report(db, settings, day, slot, history, events,
-                                           settings.notice_days if index == 0 else None, coverage, issues)
+                                           settings.notice_days if index == 0 else None, coverage, issues,
+                                           southbound_lines=southbound_lines)
         formatted = []
         for line in content.splitlines():
-            if line in {"机构披露", "ETF 五分钟异动", "上一交易日 ETF 五分钟异动", "全天 ETF 五分钟重点"}:
+            if line in {"机构披露", "ETF 五分钟异动", "上一交易日 ETF 五分钟异动", "全天 ETF 五分钟重点",
+                        southbound.HEADING}:
                 formatted.append(f"### {line}\n")
             elif line.startswith("• "):
                 formatted.append("- " + line[2:])
+            elif line.startswith("港交所盘后原始数据 · "):
+                formatted.append(re.sub(r" · (https://\S+)$", r" · [港交所数据](\1)", line))
             else:
                 formatted.append(re.sub(r" · (https://\S+)$", r" · [公告原文](\1)", line))
         output.append(f"## {title}\n\n" + "  \n".join(formatted).replace("  \n  \n", "\n\n"))
@@ -227,6 +274,7 @@ def options() -> argparse.Namespace:
     parser.add_argument("--db", default=os.getenv("MONITOR_DB", "data/monitor.sqlite"))
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="按交易日运行监测")
+    commands.add_parser("collect-nav", help="采集已确认代码的基金官方净值，结果在后续简报展示")
     for command in ("preview", "replay"):
         sub = commands.add_parser(command, help="预览单份简报" if command == "preview" else "回放五个时点")
         sub.add_argument("--date", type=date.fromisoformat, required=True)
@@ -234,6 +282,7 @@ def options() -> argparse.Namespace:
             sub.add_argument("--slot", choices=REPORT_WINDOWS, required=True)
         sub.add_argument("--collect", action="store_true", help="先获取目标交易日及历史行情")
         sub.add_argument("--check-notices", action="store_true", help="检查机构官网")
+        sub.add_argument("--check-southbound", action="store_true", help="盘前简报从港交所刷新南向盘后数据")
         sub.add_argument("--output", type=Path)
     commands.add_parser("test-wechat", help="发送一条个人微信测试消息")
     commands.add_parser("test-qq", help="向已绑定的 QQ 单聊发送一条主动测试消息")
@@ -260,12 +309,21 @@ def main() -> int:
     try:
         settings = Settings.load(args.config, args.db)
         with connect(settings.db_path) as db:
+            followup.initialize(db)
+            db.executescript(nav.SCHEMA)
             if args.command == "serve":
                 serve(db, settings)
+            elif args.command == "collect-nav":
+                errors = nav.collect(db, nav.load(), local_now())
+                for error in errors:
+                    LOG.warning('%s', error)
+                print(f"官方净值采集完成｜失败 {len(errors)} 项；代码或来源为空的基金跳过")
+                return 1 if errors else 0
             elif args.command in {"preview", "replay"}:
                 replay = args.command == "replay"
                 slots = list(WINDOWS) if replay else [args.slot]
-                content = preview(db, settings, args.date, slots, args.collect, args.check_notices, replay)
+                content = preview(db, settings, args.date, slots, args.collect, args.check_notices, replay,
+                                  fetch_southbound=args.check_southbound)
                 if args.output:
                     args.output.parent.mkdir(parents=True, exist_ok=True)
                     args.output.write_text(content, encoding="utf-8")

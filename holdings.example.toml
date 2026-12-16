@@ -1,0 +1,6 @@
+# 填写个人持仓时复制为 holdings.toml，按需增加条目。
+[[funds]]
+name = ""
+code = ""
+proxy = ""
+nav_url = ""

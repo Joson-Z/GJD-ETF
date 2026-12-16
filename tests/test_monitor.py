@@ -10,7 +10,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from etf_monitor import market, notices, push, qq, report
+from etf_monitor import market, notices, push, qq, report, southbound
 from etf_monitor.__main__ import due_slots, generate_live, serve
 from etf_monitor.calendar import CalendarUnavailable, TradingCalendar
 from etf_monitor.core import WINDOWS, Settings, at, bar_ends, connect, session_ends
@@ -91,6 +91,7 @@ class MonitorTests(unittest.TestCase):
         ends = session_ends(DAY)
         market_calls = []
         notice_checks = []
+        southbound_checks = []
         sent = []
         receipt_started, receipt_released = Event(), Event()
 
@@ -140,6 +141,10 @@ class MonitorTests(unittest.TestCase):
                     notices.save_article(db, article, notices.extract_events(article))
             return []
 
+        def fake_southbound(days):
+            southbound_checks.append(days[0])
+            return None
+
         def run(timeline, mode="push"):
             times = iter(timeline)
             now = next(times)
@@ -155,7 +160,9 @@ class MonitorTests(unittest.TestCase):
                 patch.dict("os.environ", {"MONITOR_MODE": mode, "PUSH_CHANNEL": "pushplus"}),
                 patch("etf_monitor.__main__.local_now", side_effect=lambda: now),
                 patch("etf_monitor.__main__.time.sleep", side_effect=advance),
+                patch("etf_monitor.__main__.check_nav", return_value=[]),
                 patch("etf_monitor.__main__.check_notices", side_effect=fake_notices),
+                patch.object(southbound, "latest", side_effect=fake_southbound),
                 patch("etf_monitor.__main__.check_delivery_receipts", side_effect=fake_receipts),
                 patch.object(market, "make_provider", return_value=FakeMarket()),
                 patch.object(push.PushPlus, "from_env", return_value=FakeWechat()),
@@ -184,6 +191,10 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(all(at(DAY, slot) + timedelta(seconds=8) in notice_checks for slot in WINDOWS))
         self.assertIn("历史回顾", sent[0][1])
         self.assertIn("此前落库的公告", sent[0][1])
+        self.assertEqual(southbound_checks, [history[0], history[0]])
+        self.assertIn("南向资金（港股通）", sent[0][1])
+        self.assertIn("暂未取得可用的港交所南向盘后数据", sent[0][1])
+        self.assertTrue(all("南向资金（港股通）" not in content for _, content in sent[1:]))
         self.assertIn(f"上一交易日 {history[0]}｜实际最新 15:00", sent[0][1])
         self.assertIn("10:00–10:05", sent[0][1])
         self.assertNotIn("此前落库的公告", sent[1][1])

@@ -1,6 +1,6 @@
 # 国家队 ETF 动向监测
 
-服务按沪深交易日历，在北京时间 09:00、11:00、13:00、14:30、15:00 生成简报，并通过 QQ 官方机器人「追追」主动发送到绑定账号的 **QQ 单聊**。首版清单包含 47 只沪深 ETF，按 23 个宽基、行业和主题分组。四家机构官网公开披露、五分钟行情、简报和投递记录写入 SQLite。[完整时段及内容安排](ai-plan/国家队ETF动向监测实施计划.md#定时简报)
+服务按沪深交易日历，在北京时间 09:00、11:00、13:00、14:30、15:00 生成简报，并通过 QQ 官方机器人「追追」主动发送到绑定账号的 **QQ 单聊**。首版清单包含 51 只沪深 ETF，按 27 个宽基、行业和主题分组。四家机构官网公开披露、五分钟行情、简报和投递记录写入 SQLite。[完整时段及内容安排](ai-plan/国家队ETF动向监测实施计划.md#定时简报)
 
 ## 本地预览和回放
 
@@ -9,6 +9,7 @@
 ~~~bash
 python -m pip install -r requirements.txt
 python -m etf_monitor preview --date 2026-11-27 --slot 13:00 --collect --check-notices
+python -m etf_monitor preview --date 2026-12-07 --slot 09:00 --check-southbound
 python -m etf_monitor --db data/replay.sqlite replay --date 2026-11-27 --collect --check-notices --output data/replay.md
 python -m unittest discover -s tests -v
 ~~~
@@ -59,6 +60,11 @@ docker compose run --rm --no-deps monitor test-qq
 
 - 修改 `monitor.toml` 可调整基金分组、历史天数、最少样本量和放量阈值。每只 ETF 只属于一个分组。每组取完整成员在同一五分钟内的成交额之和，对比历史同期中位数。每组最多展示放量倍数最高的一个时段，最多展示三个分组。价格方向按该时段组内 ETF 开收盘收益率的等权平均判定。机构归属以具名披露原文为准。
 - 首次启动扫描最近 30 天的官网栏目。仅有发布日期的当天公告按官网列表中的首次发现时刻归入简报，收盘后首次发现的公告纳入下一交易日首报。网页不可达、正文不可读或分页受限时在简报标注。基金定期报告内经核验的期末持仓可用 `python -m etf_monitor import-holdings 文件名.json` 归档。该入口保留披露来源、期末日期和份额，买卖时点填“未知”。JSON 文件为对象数组，每条提供 `issuer`、`subject`、`fund`、`title`、`source_url`、`published`、`as_of`、`shares` 和 `original`。
+- 09:00 简报读取港交所最近可用交易日的盘后统计，列出南向合计及沪、深通道的净买卖额。`monitor.toml` 的 `[southbound.watch]` 指定关注证券，使用五位港股代码。单只证券金额只统计其进入的前十榜，缺席通道标记为未上榜。预览时加 `--check-southbound` 可取数。[港交所历史每日统计](https://www.hkex.com.hk/Mutual-Market/Stock-Connect/Statistics/Historical-Daily?sc_lang=en)
 - 默认使用新浪公开五分钟行情，以接口返回的成交额（元）统计。首次采集请求最近 1023 根线，实际可用历史受返回范围限制。已存齐该基金的历史基线后，当天只请求最近 64 根。缺线由 AKShare 东方财富接口补采。若东方财富限流，首次退避 60 秒，连续触发时逐次翻倍，最长 15 分钟。两源按来源入库，同一时间优先取主源。[新浪接口示例](https://quotes.sina.cn/cn/api/openapi.php/CN_MarketDataService.getKLineData?symbol=sh510300&scale=5&ma=no&datalen=6) · [AKShare 行情源码](https://github.com/akfamily/akshare/blob/main/akshare/fund/fund_etf_em.py)
 - 如需 Tushare，注册后在权限中心分别核对“ETF分钟RT”和“ETF历史分钟”，在主机 `.env` 设置 `TUSHARE_TOKEN`。把 `monitor.toml` 中现有的 `fallback_provider` 值改为 `"tushare"`，然后运行 `docker compose up -d --force-recreate monitor`。收盘后用 `rt_etf_min_daily`（`5MIN`）核对当日沪深两只代表 ETF 的 15:00 末线；用 `etf_mins`（`5min`）核对上一交易日相同时段的成交额。两项权限独立，账号和 Token 本身不能证明接口可用。[注册说明](https://tushare.pro/document/1?doc_id=38) · [获取 Token](https://tushare.pro/document/1?doc_id=39) · [ETF 历史分钟](https://tushare.pro/document/2?doc_id=387) · [ETF 当日分钟](https://tushare.pro/document/2?doc_id=470)
 - 米筐 RQData 可通过 `MarketProvider.fetch` 接入，设置 `market.provider` 或 `market.fallback_provider` 为 `模块名:工厂名`。返回的 `Bar` 至少含基金代码、北京时间五分钟结束时间、开盘价、收盘价、成交量和以元计的成交额。[米筐行情接口](https://www.ricequant.com/doc/rqdata/python/generic-api)
+
+## 持仓与回撤跟踪
+
+服务支持公开机构持仓、ETF 份额、回撤候选和异动后续走势。个人持仓可复制 holdings.example.toml 为 holdings.toml，填写名称、六位代码、对应分组及基金公司净值页。Docker 部署时在 monitor 服务的 volumes 中添加只读挂载 `./holdings.toml:/app/holdings.toml:ro`。
