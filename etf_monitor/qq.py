@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .push import PushError, Rejected
+from .southbound import HEADING as SOUTHBOUND_HEADING
 
 BASE = "https://api.bot.qq.com"
 USER_ID = re.compile(r"[A-Za-z0-9_-]{16,128}")
@@ -16,6 +17,7 @@ PAIR_CODE = re.compile(r"ETF-[0-9A-F]{8}")
 ASYNC_ACCEPTED = {304023, 304024}
 
 REPORT_HEADINGS = {
+    SOUTHBOUND_HEADING,
     "机构披露", "历史重仓ETF份额观察", "最近可核验持仓", "持仓方向", "持仓净值核对", "回撤观察", "回撤候选连续跟踪",
     "异动后续走势", "ETF 五分钟异动", "上一交易日 ETF 五分钟异动", "全天 ETF 五分钟重点",
     "稳市踪迹", "稳市证据归档",
@@ -120,7 +122,7 @@ class QQBot:
         if not self.show_links:
             lines = [line.partition(" · https://")[0] for line in content.splitlines()]
             if lines != content.splitlines():
-                content = "\n".join(lines) + "\n公告原文链接保留在归档简报中。"
+                content = "\n".join(lines) + "\n来源链接保留在归档简报中。"
         if title.startswith("国家队 ETF 简报｜"):
             if not brief:
                 content = format_report(content)

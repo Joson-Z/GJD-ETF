@@ -5,7 +5,7 @@ import re
 import sqlite3
 import tomllib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -63,6 +63,7 @@ class Settings:
     extra_closed: frozenset[date]
     extra_open: frozenset[date]
     fallback_provider: str | None = None
+    southbound_watch: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, config: str, database: str) -> Settings:
@@ -94,10 +95,16 @@ class Settings:
                 not isinstance(fallback_provider, str) or not fallback_provider.strip()
                 or fallback_provider == market["provider"]):
             raise ValueError("备用行情源须与主源不同")
+        southbound_watch = settings.get("southbound", {}).get("watch", {})
+        if not isinstance(southbound_watch, dict) or not all(
+                re.fullmatch(r"[0-9]{5}", code) and isinstance(name, str) and name.strip()
+                for code, name in southbound_watch.items()):
+            raise ValueError("港股通关注清单须使用五位证券代码和非空名称")
         return cls(
             Path(database), groups, market["provider"], market["workers"], market["threshold"],
             market["history_days"], market["min_samples"], market["settle_seconds"],
             notices["lookback_days"], notices["max_pages"], extra_closed, extra_open, fallback_provider,
+            southbound_watch,
         )
 
     @property

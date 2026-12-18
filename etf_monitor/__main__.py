@@ -10,7 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import followup, market, nav, notices, policy, push, qq, report, rolling_units
+from . import followup, market, nav, notices, policy, push, qq, report, rolling_units, southbound
 from .watch import watch_lines
 from .calendar import CalendarUnavailable, TradingCalendar
 from .core import (CLOSE, PREMARKET, REPORT_WINDOWS, WINDOWS, Settings, at, connect, environment_file,
@@ -68,7 +68,7 @@ def quote_period(day: date, slot: str, history: list[date]):
 
 def render_report(db, settings: Settings, day: date, slot: str, history: list[date], events,
                   review_days: int | None, coverage: list[str], issues: list[str], *,
-                  stability=None) -> tuple[str, str]:
+                  stability=None, southbound_lines: list[str] | None = None) -> tuple[str, str]:
     quote_day, quote_slot, baseline = quote_period(day, slot, history)
     summary = market.summarize(db, settings, quote_day, quote_slot, baseline,
                                full_day=slot == PREMARKET)
@@ -81,7 +81,8 @@ def render_report(db, settings: Settings, day: date, slot: str, history: list[da
     title, body = report.render(day, slot, summary, events, review_days, coverage, issues,
                          previous_day=quote_day if slot == PREMARKET else None, full_day=full_day,
                          unit_lines=rolling_units.lines(db, calendar, at(day, slot)),
-                         watch=[*watch_lines(db, settings, quote_day, quote_slot, baseline), '', *extra])
+                         watch=[*watch_lines(db, settings, quote_day, quote_slot, baseline), '', *extra],
+                         southbound_lines=southbound_lines)
     first, archive, _ = stability if stability is not None else policy.briefing(db, calendar, at(day, slot))
     content = "\n\n".join(section for section in ("\n".join(first), body, "\n".join(archive)) if section)
     return title, content
@@ -108,6 +109,9 @@ def generate_live(db, settings: Settings, provider, day: date, slot: str,
                 issues.extend(market.collect(db, settings, provider, day, slot, baseline, retry_codes,
                                              fallback=fallback))
     coverage = notice_job.result()
+    southbound_lines = None
+    if slot == PREMARKET and settings.southbound_watch:
+        southbound_lines = southbound.lines(southbound.latest(history), settings.southbound_watch)
     if issues:
         LOG.warning("%s %s 行情采集异常 %s", day, slot, "、".join(issues))
     if coverage:
@@ -120,7 +124,7 @@ def generate_live(db, settings: Settings, provider, day: date, slot: str,
         stability = policy.briefing(db, TradingCalendar(db, settings), cutoff, mode=mode)
         title, content = render_report(db, settings, day, slot, history, events,
                                        None if recent else settings.notice_days, coverage, issues,
-                                       stability=stability)
+                                       stability=stability, southbound_lines=southbound_lines)
         if slot == CLOSE:
             window = market.summarize(db, settings, day, CLOSE, baseline)
             full = market.summarize(db, settings, day, CLOSE, baseline, full_day=True)
@@ -226,7 +230,7 @@ def serve(db, settings: Settings) -> None:
 
 
 def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: bool,
-            fetch_notices: bool, replay: bool) -> str:
+            fetch_notices: bool, replay: bool, *, fetch_southbound: bool = False) -> str:
     now = local_now()
     if day > now.date() or (day == now.date() and any(at(day, slot) > now for slot in slots)):
         raise ValueError("简报时点还未到达")
@@ -254,7 +258,8 @@ def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: b
     emitted = set()
     for index, slot in enumerate(slots):
         existing = report.stored(db, day, slot)
-        if existing and not fetch_market and not fetch_notices and not replay:
+        refresh_southbound = slot == PREMARKET and fetch_southbound
+        if existing and not fetch_market and not fetch_notices and not replay and not refresh_southbound:
             title, content = existing
         else:
             events = [event for event in report.available_events(db, day, slot, settings.notice_days,
@@ -263,15 +268,22 @@ def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: b
             reported.update(event["event_id"] for event in events)
             stability = policy.briefing(db, calendar, at(day, slot), emitted=emitted)
             emitted.update(stability[2])
+            southbound_lines = None
+            if slot == PREMARKET and settings.southbound_watch:
+                southbound_lines = (southbound.lines(southbound.latest(history), settings.southbound_watch)
+                                    if refresh_southbound else ["预览未刷新港交所盘后数据。"])
             title, content = render_report(db, settings, day, slot, history, events,
                                            settings.notice_days if index == 0 else None, coverage, issues,
-                                           stability=stability)
+                                           stability=stability, southbound_lines=southbound_lines)
         formatted = []
         for line in content.splitlines():
-            if line in {"机构披露", "ETF 五分钟异动", "上一交易日 ETF 五分钟异动", "全天 ETF 五分钟重点"}:
+            if line in {"机构披露", "ETF 五分钟异动", "上一交易日 ETF 五分钟异动", "全天 ETF 五分钟重点",
+                        southbound.HEADING}:
                 formatted.append(f"### {line}\n")
             elif line.startswith("• "):
                 formatted.append("- " + line[2:])
+            elif line.startswith("港交所盘后原始数据 · "):
+                formatted.append(re.sub(r" · (https://\S+)$", r" · [港交所数据](\1)", line))
             else:
                 formatted.append(re.sub(r" · (https://\S+)$", r" · [公告原文](\1)", line))
         output.append(f"## {title}\n\n" + "  \n".join(formatted).replace("  \n  \n", "\n\n"))
@@ -304,6 +316,7 @@ def options() -> argparse.Namespace:
             sub.add_argument("--slot", choices=REPORT_WINDOWS, required=True)
         sub.add_argument("--collect", action="store_true", help="先获取目标交易日及历史行情")
         sub.add_argument("--check-notices", action="store_true", help="检查机构官网")
+        sub.add_argument("--check-southbound", action="store_true", help="盘前简报从港交所刷新南向盘后数据")
         sub.add_argument("--output", type=Path)
     commands.add_parser("test-wechat", help="发送一条个人微信测试消息")
     commands.add_parser("test-qq", help="向已绑定的 QQ 单聊发送一条主动测试消息")
@@ -365,7 +378,8 @@ def main() -> int:
             elif args.command in {"preview", "replay"}:
                 replay = args.command == "replay"
                 slots = list(WINDOWS) if replay else [args.slot]
-                content = preview(db, settings, args.date, slots, args.collect, args.check_notices, replay)
+                content = preview(db, settings, args.date, slots, args.collect, args.check_notices, replay,
+                                  fetch_southbound=args.check_southbound)
                 if args.output:
                     args.output.parent.mkdir(parents=True, exist_ok=True)
                     args.output.write_text(content, encoding="utf-8")
