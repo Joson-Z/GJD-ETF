@@ -1,0 +1,174 @@
+[
+  {
+    "code": "510300",
+    "name": "华泰柏瑞",
+    "index": "沪深300",
+    "exchange": "沪",
+    "listed": "2012-05-28",
+    "evidence_date": "2025-08-30",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202508291736534675_1.pdf#page=58",
+    "period": "2025-06-30",
+    "page": 58,
+    "product": "普通境内股票ETF",
+    "role": "named",
+    "direct": {
+      "中央汇金资产管理有限责任公司": 37858474974,
+      "中央汇金投资有限责任公司": 35654598859
+    },
+    "plans": []
+  },
+  {
+    "code": "510310",
+    "name": "易方达",
+    "index": "沪深300",
+    "exchange": "沪",
+    "listed": "2013-04-03",
+    "evidence_date": "2025-08-30",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202508291736544826_1.pdf#page=58",
+    "period": "2025-06-30",
+    "page": 58,
+    "product": "普通境内股票ETF",
+    "role": "named",
+    "direct": {
+      "中央汇金资产管理有限责任公司": 28538696695,
+      "中央汇金投资有限责任公司": 27355388757
+    },
+    "plans": []
+  },
+  {
+    "code": "159919",
+    "name": "嘉实",
+    "index": "沪深300",
+    "exchange": "深",
+    "listed": "2012-05-28",
+    "evidence_date": "2025-08-29",
+    "source": "https://pdf.dfcfw.com/pdf/H2_AN202508281736044634_1.pdf#page=52",
+    "period": "2025-06-30",
+    "page": 52,
+    "product": "普通境内股票ETF",
+    "role": "named",
+    "direct": {
+      "中央汇金资产管理有限责任公司": 15954808069,
+      "中央汇金投资有限责任公司": 19543686916
+    },
+    "plans": []
+  },
+  {
+    "code": "510320",
+    "name": "中金",
+    "index": "沪深300",
+    "exchange": "沪",
+    "listed": "2025-04-25",
+    "evidence_date": "2026-03-31",
+    "source": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-03-31/510320_20260331_BZ7N.pdf#page=54",
+    "period": "2025-12-31",
+    "page": 54,
+    "product": "普通境内股票ETF",
+    "role": "control"
+  },
+  {
+    "code": "510500",
+    "name": "南方",
+    "index": "中证500",
+    "exchange": "沪",
+    "listed": "2013-03-15",
+    "evidence_date": "2025-08-30",
+    "source": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2025-08-30/510500_20250830_XOCN.pdf#page=56",
+    "period": "2025-06-30",
+    "page": 56,
+    "product": "普通境内股票ETF",
+    "role": "named",
+    "direct": {
+      "中央汇金资产管理有限责任公司": 5981977518,
+      "中央汇金投资有限责任公司": 8235101633
+    },
+    "plans": [
+      {
+        "holder": "易方达基金－中央汇金资产管理有限责任公司－易方达基金－汇金资管单一资产管理计划",
+        "units": 190080598
+      }
+    ]
+  },
+  {
+    "code": "159922",
+    "name": "嘉实",
+    "index": "中证500",
+    "exchange": "深",
+    "listed": "2013-03-15",
+    "evidence_date": "2025-08-29",
+    "source": "https://static.cninfo.com.cn/finalpage/2025-08-29/1224605197.PDF#page=56",
+    "period": "2025-06-30",
+    "page": 56,
+    "product": "普通境内股票ETF",
+    "role": "named",
+    "direct": {
+      "中央汇金投资有限责任公司": 2310720380,
+      "北京诚通金控投资有限公司": 157937000
+    },
+    "plans": []
+  },
+  {
+    "code": "510560",
+    "name": "国寿安保",
+    "index": "中证500",
+    "exchange": "沪",
+    "listed": "2015-07-03",
+    "evidence_date": "2026-03-31",
+    "source": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-03-31/510560_20260331_1BDZ.pdf#page=63",
+    "period": "2025-12-31",
+    "page": 63,
+    "product": "普通境内股票ETF",
+    "role": "control"
+  },
+  {
+    "code": "512100",
+    "name": "南方",
+    "index": "中证1000",
+    "exchange": "沪",
+    "listed": "2016-11-04",
+    "evidence_date": "2026-03-31",
+    "source": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-03-31/512100_20260331_H7TX.pdf#page=113",
+    "period": "2025-12-31",
+    "page": 113,
+    "product": "普通境内股票ETF",
+    "role": "named",
+    "direct": {
+      "中央汇金资产管理有限责任公司": 13212186794,
+      "中央汇金投资有限责任公司": 8956692256
+    },
+    "plans": []
+  },
+  {
+    "code": "159845",
+    "name": "华夏",
+    "index": "中证1000",
+    "exchange": "深",
+    "listed": "2021-03-31",
+    "evidence_date": "2026-03-31",
+    "source": "https://static.cninfo.com.cn/finalpage/2026-03-31/1225052452.PDF#page=84",
+    "period": "2025-12-31",
+    "page": 83,
+    "product": "普通境内股票ETF",
+    "role": "named",
+    "direct": {
+      "中央汇金资产管理有限责任公司": 8928108730,
+      "中央汇金投资有限责任公司": 4797801550
+    },
+    "plans": [],
+    "unit_changes": ["2021-03-22", "2022-08-01", "2023-02-28"],
+    "unit_changes_source": "https://static.cninfo.com.cn/finalpage/2026-08-31/1225528041.PDF"
+  },
+  {
+    "code": "560110",
+    "name": "汇添富",
+    "index": "中证1000",
+    "exchange": "沪",
+    "listed": "2022-08-08",
+    "evidence_date": "2026-03-31",
+    "source": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-03-31/560110_20260331_S912.pdf#page=89",
+    "period": "2025-12-31",
+    "page": 89,
+    "product": "普通境内股票ETF",
+    "role": "control"
+  }
+]

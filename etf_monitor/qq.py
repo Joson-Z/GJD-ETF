@@ -18,6 +18,7 @@ ASYNC_ACCEPTED = {304023, 304024}
 REPORT_HEADINGS = {
     "机构披露", "历史重仓ETF份额观察", "最近可核验持仓", "持仓方向", "持仓净值核对", "回撤观察", "回撤候选连续跟踪",
     "异动后续走势", "ETF 五分钟异动", "上一交易日 ETF 五分钟异动", "全天 ETF 五分钟重点",
+    "稳市踪迹", "稳市证据归档",
 }
 
 
@@ -27,7 +28,7 @@ def format_report(content: str) -> str:
     for line in content.splitlines():
         heading, separator, detail = line.partition("｜")
         if heading in REPORT_HEADINGS:
-            hidden_section = heading in {"持仓净值核对", "异动后续走势"}
+            hidden_section = heading in {"持仓方向", "持仓净值核对", "异动后续走势", "稳市证据归档"}
             if hidden_section:
                 continue
             if lines and lines[-1]:
@@ -112,12 +113,19 @@ class QQBot:
 
     def send(self, title: str, content: str) -> str | None:
         recipient = self.recipient()
+        from .outlook import extract
+        brief = extract(content) if title.startswith("国家队 ETF 简报｜") else None
+        if brief:
+            content = brief
         if not self.show_links:
             lines = [line.partition(" · https://")[0] for line in content.splitlines()]
             if lines != content.splitlines():
                 content = "\n".join(lines) + "\n公告原文链接保留在归档简报中。"
         if title.startswith("国家队 ETF 简报｜"):
-            content = format_report(content)
+            if not brief:
+                content = format_report(content)
+            if self.show_links and os.getenv("QQ_DASHBOARD_LINK") == "1":
+                content += "\n\n观潮详情 https://tt-insight.com/guanchao/"
         try:
             authorization = self.authorization()
         except PushError as exc:

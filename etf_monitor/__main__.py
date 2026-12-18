@@ -10,7 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import followup, market, nav, notices, push, qq, report, rolling_units
+from . import followup, market, nav, notices, policy, push, qq, report, rolling_units
 from .watch import watch_lines
 from .calendar import CalendarUnavailable, TradingCalendar
 from .core import (CLOSE, PREMARKET, REPORT_WINDOWS, WINDOWS, Settings, at, connect, environment_file,
@@ -24,7 +24,8 @@ CLOSE_RETRY_DELAY = timedelta(seconds=30)
 
 def check_notices(settings: Settings, now: datetime) -> list[str]:
     with connect(settings.db_path) as db:
-        return notices.collect(db, now, settings.notice_days, settings.notice_pages)
+        coverage = notices.collect(db, now, settings.notice_days, settings.notice_pages)
+        return coverage + ["政策：" + x for x in policy.collect(db, now, settings.notice_days, settings.notice_pages)]
 
 
 def check_delivery_receipts(settings: Settings, client: push.PushPlus) -> None:
@@ -35,8 +36,12 @@ def check_delivery_receipts(settings: Settings, client: push.PushPlus) -> None:
 def check_nav(settings: Settings, now: datetime) -> list[str]:
     with connect(settings.db_path) as db:
         db.executescript(nav.SCHEMA)
-        rolling_units.collect(db, settings, now)
-        return nav.collect(db, nav.load(), now)
+        return rolling_units.collect(db, settings, now) + nav.collect(db, nav.load(), now)
+
+
+def check_units(settings: Settings, now: datetime) -> list[str]:
+    with connect(settings.db_path) as db:
+        return rolling_units.collect(db, settings, now)
 
 
 def push_channel() -> str:
@@ -62,7 +67,8 @@ def quote_period(day: date, slot: str, history: list[date]):
 
 
 def render_report(db, settings: Settings, day: date, slot: str, history: list[date], events,
-                  review_days: int | None, coverage: list[str], issues: list[str]) -> tuple[str, str]:
+                  review_days: int | None, coverage: list[str], issues: list[str], *,
+                  stability=None) -> tuple[str, str]:
     quote_day, quote_slot, baseline = quote_period(day, slot, history)
     summary = market.summarize(db, settings, quote_day, quote_slot, baseline,
                                full_day=slot == PREMARKET)
@@ -72,10 +78,13 @@ def render_report(db, settings: Settings, day: date, slot: str, history: list[da
                                    [*summary.spikes, *(full_day.spikes if full_day else [])], calendar)
     extra += followup.candidate_lines(db, settings, quote_day, calendar, quote_slot)
     extra += nav.lines(db, settings, nav.load(), at(day, slot))
-    return report.render(day, slot, summary, events, review_days, coverage, issues,
+    title, body = report.render(day, slot, summary, events, review_days, coverage, issues,
                          previous_day=quote_day if slot == PREMARKET else None, full_day=full_day,
                          unit_lines=rolling_units.lines(db, calendar, at(day, slot)),
                          watch=[*watch_lines(db, settings, quote_day, quote_slot, baseline), '', *extra])
+    first, archive, _ = stability if stability is not None else policy.briefing(db, calendar, at(day, slot))
+    content = "\n\n".join(section for section in ("\n".join(first), body, "\n".join(archive)) if section)
+    return title, content
 
 
 def generate_live(db, settings: Settings, provider, day: date, slot: str,
@@ -107,12 +116,20 @@ def generate_live(db, settings: Settings, provider, day: date, slot: str,
         db.execute("BEGIN IMMEDIATE")
         events = report.available_events(db, day, slot, settings.notice_days, True, mode=mode)
         recent = db.execute("SELECT 1 FROM reports WHERE mode=? LIMIT 1", (mode,)).fetchone()
+        cutoff = at(day, slot)
+        stability = policy.briefing(db, TradingCalendar(db, settings), cutoff, mode=mode)
         title, content = render_report(db, settings, day, slot, history, events,
-                                       None if recent else settings.notice_days, coverage, issues)
+                                       None if recent else settings.notice_days, coverage, issues,
+                                       stability=stability)
         if slot == CLOSE:
             window = market.summarize(db, settings, day, CLOSE, baseline)
             full = market.summarize(db, settings, day, CLOSE, baseline, full_day=True)
             followup.record_close(db, settings, day, baseline, [*window.spikes, *full.spikes])
+        if not report.stored(db, day, slot, mode=mode):
+            policy.mark_reported(db, stability[2], cutoff)
+        if mode == "push" and push_channel() == "qq":
+            from .outlook import attach
+            content = attach(db, settings, day, slot, history, content)
         return report.persist(db, day, slot, local_now(), title, content, events, mode=mode)
 
 
@@ -159,9 +176,10 @@ def serve(db, settings: Settings) -> None:
                     finished, nav_job = nav_job, None
                     errors = finished.result()
                     if errors:
-                        LOG.warning('官方净值采集受限｜%s', '、'.join(errors))
-                if (now.hour >= 20 or now.hour < 9) and nav_job is None and now >= next_nav_check:
-                    nav_job = nav_pool.submit(check_nav, settings, now)
+                        LOG.warning('份额或官方净值采集受限｜%s', '、'.join(errors))
+                if nav_job is None and now >= next_nav_check:
+                    job = check_nav if now.hour >= 20 or now.hour < 9 else check_units
+                    nav_job = nav_pool.submit(job, settings, now)
                     next_nav_check = now + timedelta(hours=1)
                 if now >= next_calendar_check:
                     calendar = TradingCalendar(db, settings)
@@ -218,6 +236,9 @@ def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: b
     history = calendar.previous(day, settings.history_days + 1)
     coverage = (notices.collect(db, now, settings.notice_days, settings.notice_pages, through=day)
                 if fetch_notices else ["预览未刷新公告"])
+    if fetch_notices:
+        coverage += ["政策：" + x for x in policy.collect(db, now, settings.notice_days, settings.notice_pages,
+                                                          through=day)]
     issues = []
     if fetch_market:
         quote_day, quote_slot, baseline = quote_period(day, slots[-1], history)
@@ -230,6 +251,7 @@ def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: b
             LOG.warning("行情采集异常 %s", "、".join(issues))
     output = []
     reported = set()
+    emitted = set()
     for index, slot in enumerate(slots):
         existing = report.stored(db, day, slot)
         if existing and not fetch_market and not fetch_notices and not replay:
@@ -239,8 +261,11 @@ def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: b
                                                                  day == now.date())
                       if event["event_id"] not in reported]
             reported.update(event["event_id"] for event in events)
+            stability = policy.briefing(db, calendar, at(day, slot), emitted=emitted)
+            emitted.update(stability[2])
             title, content = render_report(db, settings, day, slot, history, events,
-                                           settings.notice_days if index == 0 else None, coverage, issues)
+                                           settings.notice_days if index == 0 else None, coverage, issues,
+                                           stability=stability)
         formatted = []
         for line in content.splitlines():
             if line in {"机构披露", "ETF 五分钟异动", "上一交易日 ETF 五分钟异动", "全天 ETF 五分钟重点"}:
@@ -260,6 +285,18 @@ def options() -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="按交易日运行监测")
     commands.add_parser("collect-nav", help="采集已确认代码的基金官方净值，结果在后续简报展示")
+    capture = commands.add_parser("collect-stability", help="补采稳市政策和交易所份额")
+    capture.add_argument("--through", type=date.fromisoformat, default=None)
+    capture.add_argument("--lookback", type=int, default=None)
+    capture.add_argument("--units-date", type=date.fromisoformat, action="append")
+    capture.add_argument("--snapshot", type=Path, help="导出政策及份额证据，供离线复现")
+    snapshot = commands.add_parser("stability-preview", help="按指定截止时间生成稳市简报，不发送")
+    snapshot.add_argument("--as-of", type=datetime.fromisoformat, required=True)
+    snapshot.add_argument("--event-day", type=date.fromisoformat)
+    snapshot.add_argument("--previous-as-of", type=datetime.fromisoformat)
+    snapshot.add_argument("--reconstruct", action="store_true", help="用官网明确的发布时间复盘后补采政策")
+    snapshot.add_argument("--snapshot", type=Path, help="使用导出的公开证据，隔离线上缓存")
+    snapshot.add_argument("--output", type=Path)
     for command in ("preview", "replay"):
         sub = commands.add_parser(command, help="预览单份简报" if command == "preview" else "回放五个时点")
         sub.add_argument("--date", type=date.fromisoformat, required=True)
@@ -297,6 +334,28 @@ def main() -> int:
             db.executescript(nav.SCHEMA)
             if args.command == "serve":
                 serve(db, settings)
+            elif args.command == "collect-stability":
+                now = local_now()
+                days = args.lookback if args.lookback is not None else settings.notice_days
+                if days < 0:
+                    raise ValueError("回溯天数不能为负")
+                errors = policy.collect(db, now, days, settings.notice_pages, through=args.through)
+                errors += rolling_units.collect(db, settings, now, dates=args.units_date)
+                if args.snapshot:
+                    policy.export_snapshot(db, args.snapshot, errors)
+                for error in errors:
+                    LOG.warning("%s", error)
+                print(f"稳市补采完成｜{len(errors)} 项覆盖限制")
+                return int(bool(errors))
+            elif args.command == "stability-preview":
+                content = policy.preview(db, settings, args.as_of, event_day=args.event_day,
+                                         previous=args.previous_as_of, reconstruct=args.reconstruct,
+                                         snapshot=args.snapshot)
+                if args.output:
+                    args.output.parent.mkdir(parents=True, exist_ok=True)
+                    args.output.write_text(content, encoding="utf-8")
+                else:
+                    print(content, end="")
             elif args.command == "collect-nav":
                 errors = nav.collect(db, nav.load(), local_now())
                 for error in errors:

@@ -80,6 +80,23 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(push.send(db, client, DAY, "10:00", "测试", "内容"), "accepted")
             self.assertEqual(api.call_count, 2)
 
+    def test_dashboard_link_is_opt_in_for_qq_reports_only(self):
+        for links, enabled, title, expected in (
+            (False, "1", "国家队 ETF 简报｜收盘", False),
+            (True, "0", "国家队 ETF 简报｜收盘", False),
+            (True, "1", "测试", False),
+            (True, "1", "国家队 ETF 简报｜收盘", True),
+        ):
+            client = qq.QQBot("1234567890", "fixture", self.directory / "binding.json", show_links=links)
+            with patch.dict("os.environ", QQ_DASHBOARD_LINK=enabled), patch.object(
+                client, "recipient", return_value="A" * 32
+            ), patch.object(client, "authorization", return_value="fixture"), patch.object(
+                client, "_request", return_value={"id": "fixture"}
+            ) as api:
+                client.send(title, "内容")
+                content = api.call_args.kwargs["json"]["content"]
+                self.assertEqual("https://tt-insight.com/guanchao/" in content, expected)
+
     def test_service_runs_all_report_slots_and_does_not_resend_after_restart(self):
         settings = replace(self.settings, groups={"宽基": ("510300",), "行业": ("512480",)})
         with connect(settings.db_path) as db:
@@ -157,6 +174,7 @@ class MonitorTests(unittest.TestCase):
                 patch("etf_monitor.__main__.time.sleep", side_effect=advance),
                 patch("etf_monitor.__main__.check_notices", side_effect=fake_notices),
                 patch("etf_monitor.__main__.check_nav", return_value=[]),
+                patch("etf_monitor.__main__.check_units", return_value=[]),
                 patch("etf_monitor.__main__.check_delivery_receipts", side_effect=fake_receipts),
                 patch.object(market, "make_provider", return_value=FakeMarket()),
                 patch.object(push.PushPlus, "from_env", return_value=FakeWechat()),
