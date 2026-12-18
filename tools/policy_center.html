@@ -1,0 +1,22 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 政策观察</title><style>
+*{box-sizing:border-box}body{max-width:720px;margin:auto;padding:12px;background:#edf3ef;color:#173c38;font:16px/1.65 system-ui}
+header,article,aside{border-radius:16px;padding:15px;margin-bottom:12px;background:white}header{background:#113e3a;color:white}h1{font-size:22px}h2{font-size:17px;margin:8px 0}
+small,aside{font-size:14px;color:#49645f}small{display:block}a,summary{padding:11px 0;color:#086755;cursor:pointer;display:block}summary{display:list-item}
+article[data-direct="1"]{border-left:5px solid #cd8234}input,select{font:inherit;border:1px solid #b4cbc3;border-radius:10px;padding:9px;min-width:0;width:100%;background:white;color:#16423d}
+nav{display:flex;gap:5px}b{color:#9b530f}p{margin:5px 0}
+</style><header>观潮 / 最新资料或行情日期 @END<h1>政策与机构披露</h1>入选 @COUNT 篇 · 含已发生操作的机构公告 @DIRECT 篇</header>
+<aside>按官网发布日期排列。央行工具和政策表态不能确认 ETF 买方。同日涨跌仅供对照，未判断盘中先后。<details><summary>统计口径与来源缺口</summary>
+规则筛选已有正文，按原文链接计篇，同日多篇可能指向同一事件。密度包括会议、解读和工具公告，排除汇金自身披露。机构栏目当前仅收录中央汇金 ETF 相关材料。证监会独立目录缺失。汇金目录覆盖提示：@ERROR</details></aside>
+<a href="guanchao-wording.html">央行例会措辞对照与工具进展 →</a><nav><select aria-label="主题"><option value="">全部主题</option><option value="direct">已发生操作</option></select><input type="search" placeholder="搜索汇金、准备金率或日期"></nav>
+<p id="count"></p>@CARDS
+<a href="guanchao-research.html">返回研究中心 →</a>
+<script>
+const cards=[...document.querySelectorAll('article')],topic=document.querySelector('select'),q=document.querySelector('input');
+for(const t of new Set(cards.map(c=>c.dataset.topic)))topic.add(new Option(t,t));
+function show(){let n=0;for(const c of cards){
+ const match=topic.value==='direct'?c.dataset.direct==='1':!topic.value||c.dataset.topic===topic.value;
+ c.hidden=!match||!c.textContent.toLowerCase().includes(q.value.trim().toLowerCase());if(!c.hidden)n++}
+ document.querySelector('#count').textContent='匹配 '+n+' 篇'}
+topic.onchange=q.oninput=show;show()
+</script></html>

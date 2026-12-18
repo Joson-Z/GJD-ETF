@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 宽基复盘</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.6 system-ui;color:#153933;background:#eff4f2;margin:auto;max-width:700px;padding:14px}
+header,article{background:white;padding:16px;border-radius:16px;margin-bottom:12px}header{background:#103f3c;color:white}
+h1{font-size:23px;margin:6px 0}select,button{font:inherit;border:none;border-radius:10px;min-height:46px;color:#13554d;background:white}
+select{width:100%;padding:6px}nav{display:flex;gap:4px;margin-bottom:12px}button{flex:1;font-size:14px}button.active{background:#12665d;color:white}
+small,a{color:#496b67}strong,small{display:block}svg{width:100%;font:13px system-ui;fill:#486660}b{color:#a24a17}a{display:block;padding:12px}
+</style>
+<header>观潮　/　宽基复盘<h1>放量时，指数怎么走？</h1><select id="day" aria-label="复盘日期"></select><div id="summary"></div></header>
+<nav></nav><main></main>
+<small id="note"></small><a href="guanchao.html">查看 11 月 27 日政策与份额专题 ↗</a>
+<script>
+const data=@DATA;
+const day=document.querySelector('select'), names=Object.keys(data.series);
+let selected=names[0];
+for(const d of data.days)day.add(new Option(d,d));
+const signed=v=>(v>0?'+':'')+v.toFixed(2)+'%';
+function draw(){
+ const d=day.value, rows=names.map(n=>data.series[n][d]), {p,e,n}=data.series[selected][d];
+ const counts=Array(48).fill(0);
+ for(const row of rows)for(const [i] of row.e)counts[i]++;
+ document.querySelector('#summary').textContent='收涨 '+rows.filter(r=>r.p[47]>0).length+'/3 组 · 至少两组同步放量 '+counts.filter(c=>c>=2).length+' 个窗口';
+ document.querySelector('nav').replaceChildren(...names.map((name,j)=>{
+ let b=document.createElement('button');b.innerHTML=name+'<br>'+signed(rows[j].p[47]);b.className=name===selected?'active':'';b.onclick=()=>{selected=name;draw()};return b}));
+ const all=rows.flatMap(r=>r.p),hi=Math.max(.1,...all),lo=Math.min(-.1,...all);
+ const x=i=>48+i*6+(i>=24?24:0),y=v=>20+130*(hi-v)/(hi-lo);
+ let graph='<svg viewBox="0 0 368 190" role="img" aria-label="指数较昨收涨跌幅"><rect x="190" width="22" height="158" fill="#f3efe2"/>';
+ for(const v of [hi,0,lo])graph+='<path stroke="#ccd9d5" d="M46 '+y(v)+'H360"/>'+(v===0&&Math.min(hi,-lo)/(hi-lo)<.13?'':'<text x="0" y="'+(y(v)+4)+'">'+v.toFixed(1)+'%</text>');
+ for(const start of [0,24])graph+='<polyline fill="none" stroke="#00786c" stroke-width="2.5" points="'+p.slice(start,start+24).map((v,i)=>x(i+start)+','+y(v)).join(' ')+'"/>';
+ for(const i of [0,22,25,46])graph+='<text text-anchor="middle" x="'+x(i)+'" y="180">'+data.times[i]+'</text>';
+ let cards='';
+ for(const [i,m,a,k] of e){
+ graph+='<circle fill="#ce641d" stroke="white" cx="'+x(i)+'" cy="'+y(p[i])+'" r="4"/>';
+ const later=i+3<48&&i!==21&&i!==22&&i!==23?signed(((100+p[i+3])/(100+p[i])-1)*100):'跨休市或收盘，未比较';
+ cards+='<article><strong>'+data.times[i]+' 截止 · <b>'+m.toFixed(2)+' 倍</b> '+(counts[i]>1?counts[i]+' 组同步':'')+'</strong>五分钟成交 '+a.toFixed(2)+' 亿 · '+k+' 日样本<small>指数较昨收 '+signed(p[i])+' · 随后 15 分钟 '+later+'</small></article>';
+ }
+ document.querySelector('main').innerHTML='<article><strong>'+selected+' · '+e.length+' 个放量窗口</strong>'+graph+'</svg><small>橙点为 ETF 放量，浅色区为午休。指数按昨收计算。</small></article>'+(cards||'<article>全天未达到放量阈值。</article>');
+}
+day.onchange=draw;draw();
+document.querySelector('#note').textContent='新浪五分钟行情 · '+data.days.length+' 个完整交易日。组内 ETF 合计成交额达到此前最多 20 日同时段中位数的 '+data.threshold+' 倍即标记。成交额无法识别买方，随后涨跌只描述时间先后。';
+</script></html>

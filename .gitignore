@@ -8,3 +8,5 @@ monitor.local.toml
 /PushPlusTK.txt
 /gongsimiyao.pem
 .deps/
+/guanchao*.html
+/guanchao-app.tmp

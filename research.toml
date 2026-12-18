@@ -1,0 +1,8 @@
+# 修改条件时同步提高对应版本号。百分比用小数表示。
+[R001]
+version = 1
+declines = 2
+percentile = 0.95
+[R002]
+version = 1
+min_groups = 3

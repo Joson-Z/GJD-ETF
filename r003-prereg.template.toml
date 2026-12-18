@@ -1,0 +1,12 @@
+# 复制后填入新编号和独立设计。空项与零值会拒绝登记。登记不会启用信号。
+label = "R003-P1"
+status = "prospective"
+primary_index = ""
+horizon = 0
+effect_pp = 0.0
+min_pairs = 0
+comparison = ""
+power_basis = ""
+decision = ""
+delay_test = ""
+threshold_test = ""

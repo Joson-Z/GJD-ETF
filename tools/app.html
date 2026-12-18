@@ -1,0 +1,227 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d3938"><title>观潮 · A 股政策与资金</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f2;color:#133b39;font:15px/1.6 system-ui,"Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+#shell{height:100vh;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header,nav{background:white}header{padding-top:env(safe-area-inset-top);border-bottom:1px solid #e1e8e4}
+#bar,main,.tabs{max-width:880px;margin:auto;width:100%}#bar,.line,footer{display:flex;align-items:center;justify-content:space-between;gap:8px}#bar{height:56px;padding:0 16px;font-size:17px;font-weight:650}
+small{display:block;font-size:13px;color:#56706e;font-weight:400}#bar small{font-size:12px}svg{vertical-align:middle}
+#view{overflow:auto;overscroll-behavior:contain}main{padding:14px 14px 26px}article,.hero{background:white;border-radius:18px;padding:16px;margin:0 0 14px;box-shadow:0 2px 5px #28443e06}
+.hero{background:radial-gradient(ellipse at right top,#226c65,transparent 70%),#0e3737;color:white;padding:20px}
+.hero small{color:#c4e3dc}h1,h2,h3,p{margin:0}h1{font-size:23px;line-height:1.4;margin:8px 0}h2{font-size:17px;margin-bottom:8px}h3{font-size:16px}
+p{margin:7px 0}strong{font-size:28px;letter-spacing:-.6px}a,button{color:inherit;text-decoration:none;cursor:pointer}button{font:inherit;background:transparent;border:0;padding:0;min-height:44px}
+a:focus-visible,button:focus-visible{outline:2px solid #cb802e}a.link{display:flex;align-items:center;justify-content:space-between;min-height:55px;padding:12px 0;gap:12px;border-top:1px solid #e9efec}
+.link:after{content:'›';font-size:23px;color:#267e71}.link b{font-size:15px;font-weight:600}
+nav{border-top:1px solid #dfe8e5;padding-bottom:env(safe-area-inset-bottom)}
+.tabs{display:flex}.tabs a{flex:1;text-align:center;font-size:12px;color:#5b706d;padding:9px 0 6px}.tabs svg{display:block;margin:0 auto 3px}.tabs a.on{color:#007568;font-weight:700;box-shadow:inset 0 3px #008472}
+.grid{display:grid;gap:0 14px;grid-template-columns:minmax(0,1fr)}.grid>div{min-width:0}
+.row{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;text-align:right;gap:4px;padding:10px 0;border-top:1px solid #e7efeb}.row>*:first-child{text-align:left}.red{color:#bc4c39}.green{color:#08765e}
+.segments{display:flex;gap:6px;margin-bottom:12px}.segments button{background:white;border-radius:12px;flex:1;font-size:14px}.segments button.on{background:#124b46;color:white}
+.tag{display:inline-block;font-size:12px;background:#e6f3ef;color:#146658;border-radius:7px;padding:3px 8px}
+.chart{display:block;width:100%;margin:12px 0 2px}.compact{font-size:14px}iframe{border:0;width:100%;height:100%;display:block}#detail{min-height:0}#detail[hidden],#view[hidden]{display:none}
+@media(min-width:730px){.grid{grid-template-columns:1fr 1fr}main{padding-top:22px}}
+@media(max-width:355px){main{padding:10px}article{padding:12px}.row{font-size:14px}}
+
+.hero{position:relative;overflow:hidden;background:radial-gradient(ellipse at 94% 3%,#21655e,transparent 70%),#0a3436}
+.hero .chart{height:65px;margin:0}.hero footer small{font-size:11px}.hero strong{font-size:34px;font-weight:600}
+.pulse{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:center;margin:14px 0}
+.hero .chart path:first-child{stroke:#ffffff55}.hero .chart rect[fill="#0a806d"]{fill:#5ed5bc}.hero .chart rect[fill="#c95743"]{fill:#ffa88b}
+.hero .line{border-top:1px solid #ffffff33;padding-top:12px;font-size:14px}
+.eyebrow{color:#8de3c9;letter-spacing:.14em;font-size:12px}
+.pick{display:grid;gap:8px;margin:8px 0}.pick select{width:100%;min-width:0;border:1px solid #c7ddd8;color:#123d38;border-radius:10px;background:#f6faf9;padding:10px;font-size:16px}
+.brief{border-left:4px solid #18826f}.brief .line{font-size:14px;flex-wrap:wrap}
+@media(max-width:380px){.hero strong{font-size:26px}.hero{padding:14px}.hero footer small{font-size:10px}}
+details{border-top:1px solid #e2eeea;margin-top:8px}summary{padding:12px 0;cursor:pointer;font-weight:600}details .row{grid-template-columns:42px 1fr 1fr;font-size:13px}#watch h3{margin-top:15px}</style>
+<div id="shell"><header><div id="bar"></div></header><div id="view"><main></main></div><div id="detail" hidden></div><nav><div class="tabs"></div></nav></div>
+<script>
+const B=@BUNDLE;
+const $=q=>document.querySelector(q), D=B.days.at(-1),names=Object.keys(B.series),tabs=['首页','政策','国家队','市场','研究'];
+const paths=['M3 10L12 3L21 10V21H15V14H9V21H3Z','M5 3H16L20 7V21H5ZM9 10H16M9 14H16M9 18H13','M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6ZM8 12L11 15L16 9','M3 3V21H22M6 16L11 10L15 13L21 5','M4 4H17V10M4 4V20H11M8 8H13M8 12H10M19 18L22 21M20 15A4 4 0 1 1 12 15A4 4 0 1 1 20 15'];
+const icon=i=>'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+paths[i]+'"/></svg>';
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const num=(x,u='')=>x==null?'—':(x>0?'+':'')+x.toFixed(2)+u;
+const color=(x,u='')=>'<b class="'+(x>0?'red':x<0?'green':'')+'">'+num(x,u)+'</b>';
+let tab=0,selected=names[0],offset=0,frame=null;
+const card=(title,body)=>'<article><h2>'+title+'</h2>'+body+'</article>';
+const link=(key,title,sub='')=>'<a class="link" href="#'+tab+'/'+key+'"><div><b>'+esc(title)+'</b><small>'+esc(sub)+'</small></div></a>';
+const links=keys=>keys.map(k=>B.pages[k]?link(k,B.titles[k]):'').join('');
+const news=r=>link('timeline/'+r.id,r.title,r.day+' · '+r.source+' · '+r.stage);
+const direct=B.news.filter(r=>r.confirmed), policy=B.news.filter(r=>r.topic!=='机构披露');
+const segments=()=>'<div class="segments">'+names.map((n,i)=>'<button data-i="'+i+'" class="'+(n===selected?'on':'')+'">'+n+'</button>').join('')+'</div>';
+const grid=(a,b)=>'<div class="grid"><div>'+a+'</div><div>'+b+'</div></div>';
+function chart(v,bars){
+ const a=v.filter(x=>x!=null);if(!a.length)return '<small>暂无完整数据</small>';
+ let hi=Math.max(...a),lo=Math.min(...a);
+ if(bars){hi=Math.max(.01,Math.abs(hi),Math.abs(lo));lo=-hi}
+ const x=i=>6+308*i/(v.length-1),y=z=>9+80*(hi-z)/(hi-lo||1);
+ let s='<svg class="chart" role="img" aria-label="'+(bars?'每日估算净申购':'指数收盘走势')+'" viewBox="0 0 320 100">';
+ if(bars)s+='<path d="M0 49H320" stroke="#97b8ae"/>';
+ let line='';
+ v.forEach((z,i)=>{if(bars)s+='<rect x="'+(x(i)-4)+'" y="'+(z==null?47:Math.min(49,y(z)))+'" width="8" height="'+(z==null?4:Math.abs(y(z)-49))+'" rx="1.5" fill="'+(z==null?'#a8aeae':z>0?'#c95743':'#0a806d')+'"/>';else line+=(i?'L':'M')+x(i)+' '+y(z)});
+ return s+(bars?'':'<path d="'+line+'" stroke="#007f73" stroke-width="2.4" fill="none"/>')+'</svg><footer><small>'+B.days.at(-v.length)+'</small><small>'+D+'</small></footer>';
+}
+function table(){
+ return '<div class="row"><small>宽基</small><small>涨跌幅</small><small>净申购 / 亿</small></div>'+names.map(n=>{
+ const v=B.series[n];return '<div class="row"><b>'+n+'</b>'+color(v.price_1.at(-1),'%')+color(v.flow_1.at(-1))+'</div>'}).join('');
+}
+function brief(){
+ if(!B.daily)return '';
+ const rows=Object.entries(B.intraday);
+ const [weak,[,gap]]=rows.reduce((a,b)=>a[1][0]<b[1][0]?a:b);
+ const rising=rows.filter(([,v])=>v[0]>0).length;
+ const summary=rows.map(([name,[ret]])=>'<span>'+esc(name)+' '+color(ret,'%')+'</span>').join('');
+ return '<article class="brief"><h2>宽基复盘 · '+B.daily+'</h2><div class="line">'+summary+'</div><p>'+rising+' 个指数收涨，'+esc(weak)+' 表现最弱，收盘涨跌幅较盘中五分钟收盘高点低 '+gap.toFixed(2)+' 个百分点。</p>'+
+ (B.daily>D?'<small>资金数据截至 '+D+'，暂不能判断 '+B.daily+' 的净申赎。</small>':'')+
+ link('daily','查看五分钟放量时段')+'</article>';
+}
+const kinds={'++':'上涨扩份','+-':'上涨缩份','-+':'下跌扩份','--':'下跌缩份','-=':'下跌份额持平','+=':'上涨份额持平','==':'价份持平','=+':'价格持平扩份','=-':'价格持平缩份'};
+const tally=([n,w,m])=>n?w+'/'+n+' · '+num(m,'%'):'暂无样本';
+function pressure(){
+ const rows=names.map(n=>{
+  const p=B.series[n].price;
+  return '<div class="row"><b>'+n+'</b>'+color(100*(p.at(-1)/p.at(-6)-1),'%')+color(100*(p.at(-1)/Math.max(...p.slice(-20))-1),'%')+'</div>';
+ });
+ const counts=Object.values(B.watch).map(v=>v.signals.last);
+ const count=k=>counts.filter(x=>x===k).length;
+ return card('市场风险观察 · '+D,'<div class="row"><small>宽基</small><small>近 5 日</small><small>距20日高</small></div>'+rows.join('')+
+ '<small>以收盘价计算，距高点越远，回撤越深。</small><p>监测池中 '+count('-+')+' 只下跌扩份，'+count('--')+' 只下跌缩份。</p><small>上涨扩份 '+count('++')+' · 上涨缩份 '+count('+-')+' · 持平或缺数 '+counts.filter(x=>!x||x.includes('=')).length+'</small><a class="link" href="#3">查看 ETF 背离与历史表现</a>');
+}
+function support(){
+ const rows=policy.filter(x=>x.day<=D&&['稳市与汇金','资本市场工具'].includes(x.topic));
+ const action=rows.find(x=>['推进实施','操作结果'].includes(x.stage));
+ const disclosure=direct.find(x=>x.day<=D);
+ return card('政策托底观察','<small>最近收录 · 表态与行动分开看</small>'+
+ (D>='2026-12-14'?'<a class="link" href="https://www.csrc.gov.cn/csrc/c100028/c7677394/content.shtml" target="_blank" rel="noopener noreferrer"><div><b>中央财办解读稳市安排</b><small>2026-12-14 · 政策表态 · 证监会转载</small></div></a>':'')+
+ (rows[0]&&rows[0]!==action?news(rows[0]):'')+
+ (action?news(action):'<p>尚无工具执行记录</p>')+
+ (disclosure?news(disclosure):'<p>未收录机构直接披露</p>')+
+ '<small>工具落地和 ETF 扩份均不能确认汇金当天买入。收录范围有限。</small>');
+}
+function signals(code){
+ const v=B.watch[code],k=v.signals.last,now=v.rows.at(-1),prev=v.rows.at(-2);
+ const delta=k?'收盘 '+num(100*(now[0]/prev[0]-1),'%')+' · 份额 '+num(100*(now[2]/prev[2]-1),'%'):'数据不齐或价格异常';
+ const list=['-+','--','++','+-'];
+ if(k&&v.signals.history[k]&&!list.includes(k))list.push(k);
+ if(list.includes(k))list.splice(list.indexOf(k),1),list.unshift(k);
+ return '<h3>价格与份额 · '+D+'</h3><p><span class="tag">'+(kinds[k]||'暂不分类')+'</span> '+delta+'</p><small>历史起点 '+(v.start||'待补')+' · 上涨次数/样本数 · 收益中位数</small>'+
+ list.map(x=>'<details '+(x===k?'open':'')+'><summary>'+kinds[x]+'</summary><div class="row"><small>随后</small><small>同类日</small><small>其余'+(x[0]==='-'?'下跌':'上涨')+'日</small></div>'+
+ v.signals.history[x].map(([a,b],i)=>'<div class="row compact"><span>'+[1,5,10,20][i]+' 日</span><span>'+tally(a)+'</span><span>'+tally(b)+'</span></div>').join('')+'</details>').join('')+
+ '<small>从事件日收盘起算，份额可能事后公布。窗口重叠，未复权，排除价格单日跳变超 21% 的区间。扩份不等于主力买入，结果仅供复盘。</small>';
+}
+function nextSession(){
+ if(!B.outlook)return '';
+ const b=B.outlook.broad,codes=['510300','510500','512100'];
+ const rows=codes.map(c=>B.watch[c].rows.slice(-2));
+ if(rows.some(pair=>pair.some(r=>!r||!(r[0]>0))))return '';
+ const down=rows.filter(([a,b])=>b[0]<a[0]).length;
+ const [n,w,m]=b.groups[down];
+ const p=B.watch['588170'].rows.at(-1)?.[0];
+ return card('下个交易日看什么','<small>截至 '+D+' · 510300 / 510500 / 512100</small>'+
+ '<p>三只宽基 ETF 有 '+down+' 只下跌。'+(down?'观察中小盘能否与大盘一起回升。':'留意下一交易日能否延续强势。')+'</p>'+
+ (n>=20?'<div class="tag">相同下跌家数 · '+n+' 次</div><p>沪深300 ETF（510300）次日上涨 '+w+' 次，涨跌幅中位数 '+num(m,'%')+'，全部可比日为 '+num(b.baseline[2],'%')+'。</p>':'<p>历史样本不足，暂不解读。</p>')+
+ (p?'<p>半导体设备 588170 能否收在 '+p.toFixed(3)+' 以上？再核对最新份额，区分反弹与持续承接。</p>':'')+
+ '<small>仅按三只 ETF 的下跌家数分组，不代表全市场。历史统计从 '+B.outlook.start+' 开始，排除最新日，不能当作预测概率。</small>');
+}
+function depth(){
+ if(!B.outlook)return '';
+ const study=B.outlook.focus.study;
+ return card('半导体设备 · 下跌扩份研究','<small>588170 · 截至 '+D+' · '+(B.watch['588170'].start||'')+' 起</small>'+
+ '<p>连续扩份或单日大幅扩份后，走势是否有别于其余下跌扩份日？</p>'+
+ '<small>次日收盘起算。每格为上涨次数/样本数与收益中位数。相邻结果窗口不重叠。任一组少于 20 次标为样本少。</small>'+
+ study.map((v,i)=>'<details '+(!i?'open':'')+'><summary>'+esc(v.name)+(v.now===true?' · 当日符合':'')+'</summary>'+
+ '<div class="row"><small>持有</small><small>符合条件</small><small>其余可比日</small></div>'+
+ v.trials.map(([a,b],j)=>'<div class="row"><small>'+['5日','1日','10日','20日','迟1日'][j]+'</small><span>'+tally(a)+'</span><span>'+tally(b)+'</span></div>'+
+ (Math.min(a[0],b[0])<20?'<small>样本少，勿据此判断优势。</small>':'')).join('')+'</details>').join('')+
+ '<small>连续要求每天价跌且扩份。扩份按当日总份额增幅，回撤按近 20 日最高收盘。迟 1 日指第二个交易日收盘起算 5 日。未复权，缺数或单日价格跳变超过 21% 排除。按时间顺序共用一个去重窗口，结果对取样敏感。各条件独立探索，未验证实际可交易性。</small>');
+}
+function seasons(){
+ const html=Object.entries(B.seasons).map(([name,sets])=>'<details '+(name==='沪深300'?'open':'')+'><summary>'+name+'</summary>'+
+ sets.map((v,i)=>'<p><b>'+(i?'元旦后第 2 个交易日':'年末倒数第 5 个交易日')+'进入</b></p><div class="line">全部样本 <b>'+tally(v.all)+'</b></div><div class="line">前 5 日上涨 <b>'+tally(v.up)+'</b></div><small>追涨组最深收盘浮亏 '+num(v.worst,'%')+'</small><details><summary>逐年明细 · '+v.all[0]+' 次</summary>'+v.years.map(([d,u,r])=>'<div class="line">'+d+(u?' · 追涨':' · 未涨')+color(r,'%')+'</div>').join('')+'</details>').join('')+'</details>').join('');
+ return card('跨年追涨复盘','<small>新浪指数日线 · 从 2006 年末起按可用年份统计。前一交易日收盘较 5 日前上涨归入追涨组，进入日收盘至 10 个交易日后，未计费用。上涨次数/样本数 · 收益中位数。</small>'+(html||'长期指数数据待更新')+'<small>追涨组属于全部样本。小样本容易受单一年份影响，指数不能代替行业基金。</small>');
+}
+let watchCode='',watchDay='';
+function watchPanel(){
+ const choices=Object.entries(B.watch).sort((a,b)=>a[1].group.localeCompare(b[1].group,'zh'));
+ const dayOptions=B.days.slice().reverse().map(d=>'<option '+(watchDay===d?'selected':'')+'>'+d+'</option>').join('');
+ const options=choices.map(([c,v])=>'<option value="'+c+'" '+(watchCode===c?'selected':'')+'>'+esc(v.group)+' · '+c+'</option>').join('');
+ let body='<small>选一个场内 ETF 和离场交易日，回看近 60 个交易日。选择仅在当前页面有效。</small><div class="pick"><select id="watchCode" aria-label="观察标的"><option value="">选择 ETF</option>'+options+'</select><select id="watchDay" aria-label="离场参考日">'+dayOptions+'</select></div>';
+ if(watchCode){
+  const rows=B.watch[watchCode].rows.slice(B.days.indexOf(watchDay||D));
+  const first=rows[0],last=rows.at(-1);
+  if(rows.some(x=>!x||!(x[0]>0)))body+='<p>区间日线不完整，请调整日期。</p>';
+  else if(rows.length===1)body+='<p>参考收盘价 '+first[0].toFixed(3)+'，等待下一交易日数据。</p>';
+  else{
+   const prices=rows.map(r=>r[0]);
+   const ret=100*(last[0]/first[0]-1);
+   const low=100*(Math.min(...prices)/first[0]-1);
+   const shares=first[2]>0&&last[2]!=null?100*(last[2]/first[2]-1):null;
+   const volume=first[1]>0&&last[1]!=null?100*(last[1]/first[1]-1):null;
+   body+='<small>截至 '+D+' · 离场后 '+(rows.length-1)+' 个交易日</small><strong>'+color(ret,'%')+'</strong>　'+first[0].toFixed(3)+' → '+last[0].toFixed(3)+chart(prices,false)+
+   '<p>相对离场价最大跌幅 '+Math.abs(low).toFixed(2)+'%</p><div class="line">成交量变化 '+color(volume,'%')+'</div><div class="line">总份额变化 '+color(shares,'%')+'</div>';
+  }
+  body+=signals(watchCode);body+='<small>比较首尾两天，按未复权收盘价计算。分红、拆分可能影响结果。场内价格不能代替联接基金赎回净值，份额变化无法识别买方。</small>';
+ }
+ return '<div id="watch">'+card('离场后观察',body)+'</div>';
+}
+$('main').onchange=e=>{
+ if(e.target.id==='watchCode')watchCode=e.target.value;
+ else if(e.target.id==='watchDay')watchDay=e.target.value;
+ else return;
+ $('#watch').outerHTML=watchPanel();
+};
+function home(){
+ const flows=names.map(n=>B.series[n].flow_1.at(-1)),valid=flows.every(x=>x!=null),up=flows.filter(f=>f>0).length;
+ const net=valid?flows.reduce((a,b)=>a+b,0):null;
+ const days20=B.days.slice(-20).map((_,i)=>{const vals=names.map(n=>B.series[n].flow_1.at(i-20));return vals.includes(null)?null:vals.reduce((x,y)=>x+y,0)});
+ const down=names.filter(n=>B.series[n].price_1.at(-1)<0).length;
+ const aligned=names.filter(n=>B.series[n].price_1.at(-1)<0&&B.series[n].flow_1.at(-1)>0);
+ const lead=valid?(down===3&&up===3?'三大宽基齐跌，样本均净申购':up+' 组净申购，'+flows.filter(f=>f<0).length+' 组净赎回'):'资金数据尚未齐全';
+ const note=aligned.length?aligned.join('、')+' 下跌时出现净申购':'暂无下跌伴随净申购的完整记录';
+ const hero='<div class="hero"><div class="line" style="border:0;padding:0"><span class="eyebrow">资金观察</span><small>'+D+'</small></div><h1>'+lead+'</h1><div class="pulse"><div><small>当日估算净申购</small><strong>'+num(net)+'</strong><small>亿元 · 7 只固定样本</small></div><div><small>近 20 日 · 橙入绿出</small>'+chart(days20,true)+'</div></div><a href="#2" class="line"><span>'+note+'</span><span>›</span></a></div>';
+ const funds=card('指数与资金 · '+D,table()+'<small>金额由份额变化与净值估算。无法确认申购者。</small><a class="link" href="#2">查看申购持续性</a><a class="link" href="#3">离场后观察 · 选择 ETF</a>');
+ return (B.daily>D?brief()+hero:hero+brief())+grid(nextSession()+pressure()+funds,support()+card('政策与公开材料 · '+(policy[0]?.day||'待更新'),policy.slice(0,2).map(news).join('')+'<a class="link" href="#1">全部政策与工具</a>')+card('研究进展',link('matched','集中申购有何不同？','R003 · 仅历史探索，未启用前瞻信号')+links(['research'])));
+}
+function renderTab(){
+ const v=B.series[selected];
+ if(!tab)return home();
+ if(tab===1)return grid(card('政策观察',link('wording','央行例会改了哪些话？','逐季对照原文，查看后续工具公告')+link('timeline','政策与资金时间轴','比较发布前后 5、10、20 个交易日')+link('policy','政策与机构披露目录',B.news.length+' 篇入选材料')+links(['history'])),card('资本市场与稳市',policy.filter(r=>['稳市与汇金','资本市场工具','市场制度'].includes(r.topic)).slice(0,6).map(news).join('')));
+ if(tab===2)return segments()+grid(card('样本资金 · '+D,'<small>'+v.codes.join(' / ')+' · 当日估算净申购</small><strong>'+num(v.flow_1.at(-1))+'</strong> 亿元'+chart(v.flow_1.slice(-20),true)+'<small>近 20 日，红色为净申购，绿色为净赎回，灰色为缺数。</small><p>近 5 日合计 '+num(v.flow_5.at(-1),' 亿元')+'<br>连续净申购 '+(v.flow_run.at(-1)??'—')+' 天</p>'+links(['features','trends'])),card('国家队直接证据',direct.map(news).join('')+'<small>以上为已收录的机构自述。样本资金变化不能证明国家队买卖。历史披露日不等于交易日。</small>'+link('policy','核对机构公告与计划'))+card('同指数份额对照','<small>历史披露组减对照组 · 日扩份率中位数差</small><strong>'+num(v.rate_gap.at(-1))+'</strong> 个百分点<p>每组只有一只对照 ETF，样本不全时留空。</p>'));
+ if(tab===3)return watchPanel()+segments()+grid(card(selected+' · 收盘走势','<strong>'+v.price.at(-1).toFixed(2)+'</strong> 点　'+color(v.price_1.at(-1),'%')+chart(v.price,false)+links(['trends'])),card('市场复盘',(B.daily?link('daily','五分钟放量复盘','独立行情批次 · 截至 '+B.daily):'')+links(['timeline','case','close','review'])));
+ return seasons()+depth()+grid(card('研究中心',link('research','规则、版本与前瞻观察','R001 / R002 · 试运行')+link('features','特征管理与导出',B.fields+' 项特征 · '+B.count+' 个交易日')+links(['study','splits'])),card('R003 · 历史探索','<small>配对结果对时间窗口敏感，尚未启用前瞻验证。</small>'+links(['r003','matched'])));
+}
+</script>
+<script>
+const bridge='<style>html{overflow-wrap:anywhere}svg{max-width:100%}body{max-width:min(100%,740px)}select{max-width:100%}</style><script>document.addEventListener("click",function(e){const a=e.target.closest("a");if(!a)return;const h=a.getAttribute("href");if(!h||h.startsWith("#"))return;if(/^https?:/i.test(h)){a.target="_blank";a.rel="noopener noreferrer";return}e.preventDefault();parent.postMessage({route:h},"*")});<\/script>';
+function route(){
+ const [t,key,anchor]=location.hash.slice(1).split('/');
+ const next=/^[0-4]$/.test(t)?+t:0;
+ if(!frame)offset=$('#view').scrollTop;
+ if(next!==tab)offset=0;
+ tab=next;
+ $('.tabs').innerHTML=tabs.map((title,i)=>'<a href="#'+i+'" '+(tab===i?'class="on" aria-current="page"':'')+'>'+icon(i)+title+'</a>').join('');
+ $('#detail').replaceChildren();frame=null;
+ const detail=Object.hasOwn(B.pages,key);
+ $('#view').hidden=detail;$('#detail').hidden=!detail;
+ if(detail){
+ $('#bar').innerHTML='<a href="#'+tab+'">‹ '+tabs[tab]+'</a><span>'+B.titles[key]+'</span><a href="#0">观潮</a>';
+ const frag=/^[a-f0-9]{16}$/.test(anchor)?anchor:'';
+ frame=document.createElement('iframe');frame.title=B.titles[key];
+ frame.setAttribute('sandbox','allow-scripts allow-popups allow-popups-to-escape-sandbox');
+ frame.srcdoc=B.pages[key].replaceAll('location.hash.slice(1)',JSON.stringify(frag)).replace("history.replaceState(null,'','#'+select.value)","void 0")+bridge;
+ $('#detail').append(frame);
+ }else{
+ $('#bar').innerHTML='<span>观潮　<span style="font-size:14px">'+tabs[tab]+'</span></span>'+(location.protocol==='https:'?'<button onclick="location.reload()">刷新 ↻</button>':'<small>离线快照 · 行情 '+D+'</small>');
+ $('main').innerHTML=renderTab();$('#view').scrollTop=offset;
+ }
+}
+window.addEventListener('message',e=>{
+ if(!frame||e.source!==frame.contentWindow||typeof e.data?.route!=='string')return;
+ const url=e.data.route;
+ if(url==='data/features.csv'){
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([B.csv],{type:'text/csv;charset=utf-8'}));a.download='features.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);return}
+ const m=/^guanchao(?:-([a-z0-9]+))?\.html(?:#([a-f0-9]{16}))?$/.exec(url);
+ if(m&&Object.hasOwn(B.pages,m[1]||'case'))location.hash=tab+'/'+(m[1]||'case')+(m[2]?'/'+m[2]:'');
+});
+$('main').onclick=e=>{const b=e.target.closest('button[data-i]');if(b){selected=names[+b.dataset.i];$('main').innerHTML=renderTab()}};
+window.onhashchange=route;route();
+</script></html>

@@ -1,0 +1,53 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 特征管理中心</title>
+<style>
+*{box-sizing:border-box}body{max-width:740px;margin:auto;padding:14px;background:#edf3f1;color:#153a37;font:16px/1.65 system-ui}
+header,article{margin-bottom:12px;padding:16px;border-radius:16px;background:white}header{background:#123f3c;color:white}
+h1{font-size:23px;margin:4px 0}h2{font-size:17px}small{display:block;color:#526b68}select,input{font:inherit;color:#134841;background:white;border:1px solid #b3cac4;border-radius:10px;min-height:44px;padding:6px;min-width:0;width:100%}
+nav{display:flex;gap:6px;margin:10px 0}summary,a{cursor:pointer;color:#05685d;padding:10px 0}
+strong{float:right;font-size:19px}progress{width:100%;accent-color:#167769;height:8px}code{font-size:13px}footer{display:flex;justify-content:space-between}
+.bars{display:flex;height:80px;align-items:center;gap:3px;background:linear-gradient(transparent 49%,#c7d6d3 49%,#c7d6d3 51%,transparent 51%)}
+.bars i{flex:1;position:relative;border-radius:2px}
+#activity b{font-size:17px}
+</style>
+<header>观潮 / 研究中心<h1>特征管理</h1><div id="brief"></div></header>
+<nav><select id="group" aria-label="宽基"></select><select id="day" aria-label="观察日期"></select></nav>
+<small id="pool"></small><article id="money"></article><article id="activity"></article>
+<details><summary>如何读资金指标？</summary><small>正为估算净申购，负为估算净赎回。按固定样本事后汇总，需等同日单位净值和份额发布。不是交易所成交额，也无法识别机构。对照组未核实实名持仓，每组仅一只。组间比较从全部样本证据日期之后开始。拆分、已知折算、净值日跳变超过 15% 或缺数时留空。旧版份额指标与回测仍按原始份额计算。</small></details>
+<nav><select id="type" aria-label="用途"><option value="">全部用途</option><option>资金</option><option>R001</option><option>R002</option><option>相似行情</option><option>候选</option></select>
+<input type="search" id="q" placeholder="搜索指标或字段名"></nav>
+<article><b>数据何时可用？</b><small>指数收盘后才能计算行情指标。份额指标需等交易所发布、系统采集且相关样本到齐。以下按数据归属日复盘，历史首次可见时间不完整，不能据此假定当日可交易。有效天数含预热期之后可计算的样本。</small></article>
+<footer><a href="guanchao-research.html">研究档案</a><a href="data/features.csv" download>下载全期 CSV</a></footer>
+<div id="list"></div>
+<script>
+const {controls,days,catalog,values,pools}=@DATA;
+const $=id=>document.getElementById(id);
+Object.keys(values).forEach(n=>$('group').add(new Option(n,n)));
+for(let i=days.length-1;i>=0;i--)$('day').add(new Option(days[i],i));
+function draw(){
+ const name=$('group').value,i=+$('day').value,q=$('q').value.trim().toLowerCase();
+ $('pool').textContent='固定样本 '+pools[name].join(' / ')+' · 对照组 '+controls[name].join(' / ')+' · 份额变化无法确认申购者';
+ const v0=values[name],money=x=>x==null?'—':(x>0?'+':'')+x.toFixed(2);
+ $('money').innerHTML='<small>固定样本 · 估算净申购（亿元）</small><b>当日 '+money(v0.flow_1[i])+'　近 5 日 '+money(v0.flow_5[i])+'</b><br>近 20 日 '+money(v0.flow_20[i])+'<small>历史披露组 − 对照组　'+money(v0.rate_gap[i])+' 个百分点</small>';
+ const recent=v0.flow_1.slice(Math.max(0,i-19),i+1);
+ const peak=Math.max(...recent.map(x=>Math.abs(x||0)),0.0001);
+ const bars=recent.map(x=>{
+   const h=Math.abs(x||0)/peak*48;
+   return '<i style="height:'+(x==null?4:h)+'%;top:'+(x>=0?-h/2:h/2)+'%;background:'+(x==null?'#929898':x>=0?'#c85036':'#087c69')+'"></i>';
+ }).join('');
+ const fmt=(key,unit='%')=>v0[key][i]==null?'—':(unit==='天'?v0[key][i]:v0[key][i].toFixed(2))+unit;
+ const sync=v0.flow_sync[i];
+ const down=v0.price_1[i]!=null&&v0.price_1[i]>=0?'指数未下跌':fmt('flow_down');
+ $('activity').innerHTML='<b>同步净申购 '+(sync==null?'数据不全':sync+' / 3 组')+'</b><small>近 '+recent.length+' 日 · 红色净申购，绿色净赎回，灰色缺数</small><div class="bars">'+bars+'</div><footer><small>'+days[i-recent.length+1]+'</small><small>'+days[i]+'</small></footer>连续净申购 '+fmt('flow_run','天')+' · '+fmt('flow_run_amount','亿元')+'<br>下跌日净申购强度　'+down+'<br>单只正申购集中度　'+fmt('flow_top')+'<br>历史披露组正申购占比　'+fmt('flow_named_share')+'<small>占比只计算正净申购。无正值、缺数或对照尚不可用时显示 —。</small>';
+ let html='',count=0;
+ for(const [key,[title,src,formula,use,unit]] of Object.entries(catalog)){
+ if(!(use+src).includes($('type').value)||!(title+key+src).toLowerCase().includes(q))continue;
+ const v=values[name][key],a=v[i],valid=v.slice(0,i+1).filter(x=>x!=null).length;
+ const text=a==null?'—':(unit==='天'||unit==='组'?a:a.toFixed(2))+unit;
+ html+='<article><strong>'+text+'</strong><b>'+title+'</b><small>'+use+' · '+(src==='行情'?'新浪指数日线':src==='资金'?'交易所份额 × 天天基金净值':'沪深交易所份额')+'</small><progress value="'+valid+'" max="'+(i+1)+'"></progress><small>截至所选日有效 '+valid+' / '+(i+1)+' 天</small><details><summary>查看公式与字段名</summary>'+formula+'<br><code>'+key+'</code></details></article>';
+ count++}
+ $('brief').textContent='共 '+Object.keys(catalog).length+' 项 · 当前显示 '+count+' 项 · 仅供事后研究';
+ $('list').innerHTML=html||'没有匹配的特征';
+}
+for(const id of ['group','day','type','q'])$(id).oninput=draw;draw();
+</script></html>

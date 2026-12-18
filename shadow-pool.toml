@@ -1,0 +1,3 @@
+label = "R001-R002-pool-1"
+status = "shadow_pool"
+scope = "冻结现有 R001/R002 试运行样本，不启动 R003"

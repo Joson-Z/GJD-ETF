@@ -1,0 +1,8 @@
+# 历史探索，独立于正式规则及前瞻登记。先定条件再计算结果。
+version = "E1"
+drawdown_pct = 3
+history_down_days = 60
+rank_pct = 80
+largest_share_pct = 70
+min_groups = 2
+horizons = [1, 5, 10, 20, 60]

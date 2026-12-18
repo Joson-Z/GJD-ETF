@@ -1,0 +1,47 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 稳市行为研究</title>
+<style>
+*{box-sizing:border-box}body{max-width:740px;margin:auto;padding:14px;background:#eef3f0;color:#173b38;font:16px/1.6 system-ui}
+article,header{background:white;border-radius:18px;margin-bottom:14px;padding:16px}header{background:#103e3b;color:white}
+h1{font-size:23px;margin:6px 0}h2{font-size:18px;margin:0 0 8px}small,p{display:block;font-size:14px;color:#506966}
+select{min-height:46px;width:100%;padding:6px;border:1px solid #b8d1cb;border-radius:10px;background:white;font:inherit;color:#104740}
+nav,section{display:flex;gap:6px;margin:10px 0}section div{background:#edf5f2;flex:1;text-align:center;padding:8px 0;border-radius:9px;font-size:14px}
+b{display:block;font-size:16px}summary,a{cursor:pointer;padding:10px 0;color:#056d61;display:block}summary{display:list-item}
+.row{padding:10px 0;border-top:1px solid #e4eeeb;font-variant-numeric:tabular-nums}em{float:right;font-style:normal;font-weight:bold}
+</style>
+<header>观潮　/　五年复盘<h1>连跌之后，哪些 ETF 在扩份？</h1><select id="group" aria-label="指数"></select><div id="today"></div></header><a href="guanchao-research.html">查看规则版本与回测档案 →</a>
+<article><h2>连跌与同步扩份</h2><div id="summary"></div>
+<p>异常日要求指数至少连跌 <span id="streak"></span> 天，且样本总份额当日增幅为正、严格高于此前 120 日中至少 <span id="pct"></span> 的记录。同步日要求至少 <span id="groups"></span> 组总份额增加，组内个别 ETF 可能减少。</p>
+<small>下表为随后 5 个交易日指数涨跌幅中位数，括号内为有完整后续行情的天数。</small><div id="stats"></div>
+<small>连跌对照包含异常日。连续窗口可能重叠，样本之间并不独立。同步日从第二个交易日起统计，连跌和全期对照从预热期结束起统计。</small>
+<details><summary>逐日核对异常扩份</summary><div id="abnormal"></div></details>
+<details><summary>逐日核对多组同步扩份</summary><div id="sync"></div></details></article>
+<article><h2>政策前后，份额怎么变？</h2><select id="policy" aria-label="政策事件"></select><div id="detail"></div>
+<small>比较发布日前、后各五个交易日的累计份额变化，跳过发布日当天。标题筛选可能遗漏事件，多份文件可在同日发布。变动不能单独归因于政策。</small></article>
+<article><h2>与最新交易日对照</h2><select id="mode" aria-label="对照范围"><option value="similar">全部历史中的近似样本</option><option value="extreme">仅比较历史深度回撤</option></select>
+<div id="matches"></div><small>依次展示五日指数涨跌、五日份额变化、距近 20 日最高收盘的回撤。按三项指标各自在此前 120 日的分位等权计算欧氏距离，最多取三例，彼此及距今至少隔 20 个交易日。深度回撤要求回撤至少 5% 且处于过去 120 日最深的 5% 区域。即使排名靠前，也可能与当前差异很大。</small></article>
+<article id="notes"></article><a href="guanchao-trends.html">返回指数与份额联动图 →</a>
+<script>
+const {data,rules}=@DATA;
+document.getElementById('streak').textContent=rules.R001.declines;
+document.getElementById('pct').textContent=rules.R001.percentile*100+'%';
+document.getElementById('groups').textContent=rules.R002.min_groups;
+const $=id=>document.getElementById(id),pct=n=>n==null?'—':(n>0?'+':'')+n.toFixed(2)+'%';
+const cells=(labels,values)=>'<section>'+labels.map((l,i)=>'<div>'+l+'<b>'+values[i]+'</b></div>').join('')+'</section>';
+const metrics=r=>cells(['指数 5 日','份额 5 日','回撤'],r.slice(2,5).map(pct));
+Object.keys(data).forEach(n=>$('group').add(new Option(n,n)));
+Object.values(data)[0].study.policies.forEach(([d,t],i)=>$('policy').add(new Option(d+' '+t,i)));
+function draw(){
+ const row=data[$('group').value],s=row.study,c=s.current;
+ $('today').textContent=c[0]+' · 当日份额变化 '+pct(c[1]);
+ $('summary').innerHTML=cells(['连跌日','其中异常','多组同步'],[s.declines,s.abnormal.length,s.sync.length]);
+ $('stats').innerHTML=s.stats.map(([n,m],i)=>'<div class="row"><em>'+pct(m)+'</em>'+['异常扩份','全部连跌','多组同步','预热后全部交易日'][i]+'（'+n+'）</div>').join('');
+ for(const k of ['sync','abnormal'])$(k).innerHTML=s[k].map(r=>'<div class="row">'+r[0]+' · 份额 '+pct(r[1])+'<small>随后 5 日指数 '+pct(r[5])+'</small></div>').join('')||'无符合条件的样本';
+ const event=s.policies[+$('policy').value];
+ if(event){const [d,t,url,a,b]=event,link=document.createElement('a');link.textContent=d+' '+t+' ↗';link.href=url;
+ $('detail').innerHTML=cells(['发布前 5 日','发布后 5 日'],[pct(a),pct(b)]);$('detail').prepend(link)}
+ $('matches').innerHTML='<p>最新 · '+c[0]+'</p>'+metrics(c)+(s[$('mode').value].map(r=>'<div class="row">'+r[0]+' · 随后 5 日 '+pct(r[5])+metrics(r)+'</div>').join('')||'无可比样本');
+ $('notes').textContent='旧版研究使用原始份额，未剔除份额折算。固定 ETF 样本 '+row.c.join('、')+'。数据来自新浪指数日线与沪深交易所总份额，按数据归属日事后复盘。份额可能受拆分影响，无法识别国家队操作。— 表示数据不足。';
+}
+for(const k of ['group','mode','policy'])$(k).onchange=draw;draw();
+</script></html>

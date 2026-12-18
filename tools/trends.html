@@ -1,0 +1,57 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 五年联动</title><style>
+*{box-sizing:border-box}body{margin:auto;max-width:790px;background:#eef3f0;color:#143b39;font:16px/1.6 system-ui;padding:12px}
+header,article{background:white;border-radius:18px;padding:16px;margin-bottom:12px}header{background:#113d39;color:white}
+h1{font-size:23px;margin:4px 0}nav,section{display:flex;gap:6px;margin:10px 0}select,button{font:inherit;border:1px solid #ccdcd8;min-height:44px;color:#184340;background:white;border-radius:10px;min-width:0;flex:1;padding:6px}
+select{width:100%;text-overflow:ellipsis}b{display:block;font-size:18px}small{color:#516b68;display:block}
+section div{flex:1;text-align:center;background:#eff5f3;border-radius:8px;padding:8px 0;font-size:14px}
+svg,input{width:100%;accent-color:#00776e}svg{touch-action:pan-y;display:block}a{color:#066960;display:block;padding:10px 0}p{font-size:14px}input{height:32px;margin:0}
+</style>
+<header>观潮　/　历史观察<h1>指数下跌时，份额增加了吗？</h1><div id="overview"></div></header><a href="guanchao-study.html">查看异常扩份与相似行情 →</a>
+<nav><select id="group" aria-label="指数"></select><select id="span" aria-label="时间范围"><option value="0">全部历史</option><option value="250">近250日</option><option value="60">近60日</option><option value="20">近20日</option></select></nav>
+<article><small>橙线 · 政策与工具　紫线 · 持仓披露</small><div id="plot"></div>
+<input type="range" aria-label="选择交易日" id="cursor" min="0"><b id="stamp"></b><div id="readout"></div><div id="matched"></div><small id="pool"></small></article>
+<article><b>事件发生后，指数如何变化？</b><select id="eventList" aria-label="事件"></select><div id="detail"></div><section id="stats"></section>
+<small>按发布日收盘至随后交易日收盘计算；休市日以前一交易日收盘为基准。— 表示后续数据不足。同期涨跌不能证明政策效果。持仓报告仅说明报告期末持仓。</small>
+<a href="guanchao-history.html">查阅完整资料目录 ↗</a></article>
+<small>新浪指数日线 · 沪深交易所总份额 · 事件按标题筛选并加入项目持有人报告，未覆盖全部政策。固定样本可能有选择偏差，份额受拆分、合并影响，无法识别申购者。</small>
+<script>
+const {days,data,events}=@DATA;
+const $=id=>document.getElementById(id),last=days.length-1;
+Object.keys(data).forEach(k=>$('group').add(new Option(k,k)));
+events.forEach(([d,t],j)=>$('eventList').add(new Option(d+' '+t,j)));
+const pos=events.map(e=>days.findLastIndex(d=>d<=e[0]));
+let start,row,idx;
+const sign=v=>v==null?'—':(v>0?'+':'')+v.toFixed(2);
+function draw(){
+ row=data[$('group').value];start=Math.max(0,days.length-(+$('span').value||days.length));
+ const x=i=>60+330*(i-start)/(last-start);
+ const down=days.map((_,i)=>i).filter(i=>i>start&&row.p[i]<row.p[i-1]&&row.u[i]!=null&&row.u[i-1]!=null);
+ const up=down.filter(i=>row.u[i]>row.u[i-1]);
+ $('overview').textContent=down.length?'区间内 '+down.length+' 个可比下跌日中，'+up.length+' 天样本总份额增加（'+Math.round(100*up.length/down.length)+'%）':'区间暂无可比下跌日';
+ let s='<svg viewBox="0 0 400 324" aria-label="指数与份额时间对照">';
+ pos.forEach((i,j)=>{if(i>=start)s+='<path d="M'+x(i)+' 28v255" stroke="'+(events[j][3].includes('持仓')?'#7953b6':'#de8731')+'" opacity=".46"/>'});
+ [row.p,row.u].forEach((values,k)=>{
+ const v=values.slice(start).filter(a=>a!=null),hi=Math.max(...v),lo=Math.min(...v),top=30+k*150;
+ let path='',move=true;
+ for(let i=start;i<=last;i++){if(values[i]==null){move=true;continue}
+ path+=(move?'M':'L')+x(i).toFixed(2)+' '+(top+104*(hi-values[i])/(hi-lo||1)).toFixed(2);move=false}
+ s+='<text x="4" y="'+(top-12)+'" font-size="15">'+(k?'ETF 总份额 · 亿份':'指数收盘 · 点')+'</text><path d="'+path+'" fill="none" stroke="'+(k?'#2362ad':'#00776a')+'" stroke-width="1.6"/>';
+ if(v.length) [hi,lo].forEach((a,j)=>s+='<text x="0" y="'+(top+7+j*100)+'" font-size="13">'+a.toFixed(1)+'</text>');
+ });
+ $('plot').innerHTML=s+'<path stroke="#1c3432" stroke-dasharray="4 3" d="M'+x(idx)+' 24v264"/><text x="55" y="312">'+days[start]+'</text><text x="390" y="312" text-anchor="end">'+days[last]+'</text></svg>';
+ $('cursor').min=start;$('cursor').max=last;$('cursor').value=idx;
+ $('stamp').textContent=days[idx];
+ $('readout').textContent='指数 '+row.p[idx].toFixed(2)+' 点 · '+(row.u[idx]==null?'份额缺数':row.u[idx].toFixed(2)+' 亿份');
+ $('pool').textContent='ETF 样本 '+row.c.join(' / ')+'。拖动滑块查看，缺数处断线。';
+ $('matched').textContent=events.filter((e,j)=>pos[j]===idx).map(e=>e[1]).join(' · ');
+ const j=+$('eventList').value,[d,t,url,kind]=events[j];
+ const link=document.createElement('a');link.href=url;link.textContent=t+' ↗';
+ $('detail').textContent=kind+' · '+d+' · 基准 '+days[pos[j]];$('detail').append(link);
+ $('stats').innerHTML=row.ret[j].map((v,i)=>'<div>'+[1,5,20,60][i]+' 日<br>'+sign(v)+(v==null?'':'%')+'</div>').join('');
+}
+$('eventList').onchange=()=>{idx=pos[+$('eventList').value];$('span').value='0';draw()};
+$('cursor').oninput=()=>{idx=+$('cursor').value;draw()};
+$('span').onchange=()=>{idx=last;draw()};$('group').onchange=draw;
+idx=last;draw();
+</script></html>

@@ -1,0 +1,90 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 政策与资金时间轴</title>
+<style>
+*{box-sizing:border-box}body{max-width:740px;margin:auto;padding:12px;background:#edf3f0;color:#143a38;font:16px/1.6 system-ui}
+article,header{padding:15px;border-radius:17px;background:white;margin:0 0 12px}header{background:#103d3a;color:white}
+h1{font-size:21px;margin:5px 0}h2{font-size:17px;margin:8px 0}nav,footer{display:flex;gap:7px}
+select,input{min-height:44px;width:100%;min-width:0;display:block;margin:5px 0;padding:6px;background:white;border-radius:10px;border:1px solid #b7cdc8;color:#133936;font:inherit}
+input{accent-color:#116f65;padding:0;min-height:28px}small{display:block;color:#536965;font-size:14px}
+table{width:100%;text-align:right;font-size:14px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:9px 1px;border-bottom:1px solid #e3ebe8}td:first-child,th:first-child{text-align:left}
+tr:nth-child(2) td{background:#fff5df}svg{width:100%;display:block;font:14px system-ui;fill:#355754}
+a,summary{color:#04685e;cursor:pointer;padding:10px 0;display:block}summary{display:list-item}
+footer{justify-content:space-between}#readout{background:#eff6f4;padding:10px;border-radius:10px}
+@media(max-width:380px){table{font-size:12px}article{padding:10px}}
+</style>
+<header>观潮 / 事件复盘<h1>政策与资金时间轴</h1>
+<nav><select id="topic" aria-label="主题"><option value="">全部主题</option></select><select id="span" aria-label="前后交易日"><option value="5">前后 5 日</option><option value="10">前后 10 日</option><option value="20">前后 20 日</option></select></nav>
+<select id="event" aria-label="事件"></select></header>
+<article><small id="tag"></small><h2 id="title"></h2><details><summary>查看摘录和官方原文</summary><p id="quote"></p><small id="seen"></small><a id="url">打开官方原文 ↗</a></details>
+<select id="index" aria-label="指数"></select><small id="pool"></small>
+<table><thead><tr><th>区间</th><th>指数<br>%</th><th>份额增减<br>亿份</th><th>净申购估算<br>亿元</th></tr></thead><tbody id="stats"></tbody></table>
+<p id="explain"></p><small id="dates"></small></article>
+<article><h2>每日走势</h2><small>橙线标记发布日，虚线跟随日期。柱形向上为净申购，向下为净赎回。</small>
+<div id="plot"></div><input type="range" id="cursor" aria-label="逐日查看"><div id="readout"></div>
+<h2>同一窗口的其他材料</h2><div id="others"></div></article>
+<article><small>按官网日期事后对齐，发布时刻及数据首次可用时间可能不完整。区间涨跌和份额增减以区间首日前收盘为基准。净申购按各 ETF 份额日增量乘当日净值后加总。原始份额折算会造成跳变，遇到折算、净值异常或缺数时隐藏相关区间的份额变化和金额。— 表示数据不足或无交易。固定样本无法识别申购者，时间先后不能证明政策效果。机构与政策目录覆盖不完整。</small></article>
+<footer><a href="guanchao-policy.html">政策目录</a><a href="guanchao-research.html">研究中心</a></footer>
+<script>
+const {days,groups,events}=@DATA;
+const $=id=>document.getElementById(id),num=(v,signed=true)=>v==null?'—':(signed&&v>0?'+':'')+v.toFixed(2);
+const options=(id,rows)=>rows.forEach(([k,v])=>$(id).add(new Option(v,k)));
+options('topic',[...new Set(events.map(e=>e.topic))].map(t=>[t,t]));
+options('index',Object.keys(groups).map(n=>[n,n]));
+let lo,hi,mark,row,pick;
+function list(){
+ $('event').replaceChildren();
+ options('event',events.filter(e=>!$('topic').value||e.topic===$('topic').value).map(e=>[e.id,e.day+' '+e.title]));
+}
+function openEvent(id){
+ $('topic').value='';list();
+ const e=events.find(e=>e.id===id)||events.find(e=>e.confirmed)||events[0];
+ if(!e){$('title').textContent='暂无材料';return}
+ $('event').value=e.id;draw()
+}
+function draw(){
+ const e=events.find(r=>r.id===$('event').value);if(!e)return;
+ const name=$('index').value,h=$('span').value,{bounds,stats}=e.periods[h],s=stats[name];
+ row=groups[name];lo=Math.max(0,bounds[0][0]);hi=Math.min(days.length-1,bounds[2][1]-1);
+ const [a,b]=bounds[1];mark=a===b?a-.5:a;pick=Math.min(hi,Math.max(lo,a));
+ $('title').textContent=e.title;$('tag').textContent=[e.day,e.source,e.stage,...e.labels].join(' · ');
+ $('quote').textContent=e.excerpt;$('seen').textContent='本地采集 '+e.seen.slice(0,19);$('url').href=e.url;
+ $('pool').textContent='固定样本 '+row.codes.join(' / ');
+ $('stats').innerHTML=s.map((r,k)=>'<tr><td>'+['前 '+h+' 日','发布日','后 '+h+' 日'][k]+'</td>'+[0,1,2].map(j=>'<td>'+num(r?.[j])+'</td>').join('')+'</tr>').join('');
+ const diff=s[0]?.[2]!=null&&s[2]?.[2]!=null?s[2][2]-s[0][2]:null;
+ $('explain').textContent=diff==null?'完整前后资金数据不足，暂不比较。':'发布后与发布前相比，估算净申购额变化 '+num(diff)+' 亿元。';
+ $('dates').textContent=(a===b?'发布日无交易记录。':'发布日单列。')+bounds.map(([l,r],j)=>j===1?'':(l>=0&&r<=days.length?days[l]+' 至 '+days[r-1]:'窗口未齐')).filter(Boolean).join(' / ');
+ $('others').replaceChildren();
+ for(const other of events.filter(o=>o.id!==e.id&&o.day>=days[lo]&&o.day<=days[hi])){
+ const link=document.createElement('a');link.href='#'+other.id;link.textContent=other.day+' '+other.title;link.onclick=()=>openEvent(other.id);$('others').append(link)}
+ if(!$('others').children.length)$('others').textContent='当前目录未收录其他材料';
+ $('cursor').min=lo;$('cursor').max=hi;$('cursor').value=pick;plot();
+}
+function plot(){
+ const x=i=>62+(i-lo)*289/Math.max(1,hi-lo);
+ let svg='<svg viewBox="0 0 370 364" role="img" aria-label="指数、份额和估算净申购">';
+ for(const [k,key] of ['p','u','flow'].entries()){
+ const t=k*110+28,v=row[key],part=v.slice(lo,hi+1).filter(z=>z!=null);
+ let max=Math.max(...part),min=Math.min(...part);
+ if(k===2){max=Math.max(.01,Math.abs(min),Math.abs(max));min=-max}
+ svg+='<text x="2" y="'+(t-10)+'">'+['指数收盘 · 点','样本总份额 · 亿份','估算净申购 · 亿元'][k]+'</text>';
+ if(!part.length)continue;
+ const y=z=>t+72*(max-z)/(max-min||1);
+ svg+='<text x="1" y="'+(t+10)+'">'+num(max,false)+'</text><text x="1" y="'+(t+72)+'">'+num(min,false)+'</text>';
+ let path='',move=true;
+ for(let i=lo;i<=hi;i++){
+ if(v[i]==null){move=true;continue}
+ if(k===2){svg+='<path stroke="'+(v[i]>0?'#bf4c3e':'#087668')+'" stroke-width="'+Math.min(14,210/part.length)+'" d="M'+x(i)+' '+y(0)+'V'+y(v[i])+'"/>';continue}
+ path+=(move?'M':'L')+x(i)+' '+y(v[i]);move=false
+ }
+ if(k===2)svg+='<path stroke="#829894" d="M55 '+y(0)+'H360"/>';
+ else svg+='<path fill="none" stroke="'+(k?'#4069aa':'#007269')+'" stroke-width="2.3" d="'+path+'"/>';
+ }
+ svg+='<path stroke="#c68426" stroke-width="3" opacity=".7" d="M'+x(mark)+' 22V326"/><path stroke="#15312d" stroke-dasharray="4 3" d="M'+x(pick)+' 22V326"/>';
+ $('plot').innerHTML=svg+'<text x="52" y="352">'+days[lo]+'</text><text x="359" text-anchor="end" y="352">'+days[hi]+'</text></svg>';
+ $('readout').textContent=days[pick]+' · 指数 '+num(row.p[pick],false)+' 点　份额 '+num(row.u[pick],false)+' 亿份　估算净申购 '+num(row.flow[pick])+' 亿元';
+}
+$('cursor').oninput=()=>{pick=+$('cursor').value;plot()};
+$('topic').onchange=()=>{list();draw()};$('event').onchange=$('index').onchange=$('span').onchange=draw;
+window.onhashchange=()=>openEvent(location.hash.slice(1));openEvent(location.hash.slice(1));
+</script></html>

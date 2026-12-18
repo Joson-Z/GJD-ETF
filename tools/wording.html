@@ -1,0 +1,22 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 例会措辞对照</title><style>
+*{box-sizing:border-box}body{background:#edf3f0;color:#133c39;font:16px/1.72 system-ui;margin:auto;padding:12px;max-width:740px}
+header,article{padding:16px;border-radius:16px;margin:0 0 12px;background:white}
+header{background:#103d39;color:white}select{width:100%;font:inherit;padding:10px 4px;border:0;border-radius:10px;background:white;color:#13413e}
+small{display:block;color:#506c65}h1{font-size:22px}h2{font-size:17px}hr{border:0;border-top:1px solid #dce5e1;margin:14px 0}
+aside{padding:12px;background:#eaf5f0;border-radius:10px}mark{background:#fee4b8;color:#6e3800}a,summary{color:#086859;padding:10px 0;cursor:pointer}a{display:block}
+footer{display:flex;justify-content:space-between}table{width:100%;font-size:14px;text-align:right;margin-bottom:10px}td,th{padding:7px 0;border-bottom:1px solid #e2e9e5}
+td:first-child,th:first-child{text-align:left}p{margin:9px 0}
+</style>
+<header>观潮 / 货币政策委员会 · @N 期<h1>这一季，央行改了哪些话？</h1><select aria-label="选择本期例会">@OPTIONS</select></header>
+<article><small>按例会季度对比相邻两期。橙色标出原文差异。首次出现仅限库内例会；未提及不代表政策停止。措辞变化不自动判定为加码或收紧。</small><a href="#tools">查看资本市场工具进展 ↓</a></article>
+@PAGES
+<article id="tools"><h2>资本市场工具 · 公告时间线</h2><small>按公开材料标注阶段，招标与操作结果分别列示。同一工具可能出现多次，不能直接合计为资金投放。</small>@STAGES</article>
+<a href="guanchao-policy.html">返回政策中心</a>
+<script>
+const select=document.querySelector('select'), sections=[...document.querySelectorAll('section')];
+function show(){for(const s of sections)s.hidden=s.id!==select.value}
+function locate(){const id=location.hash.slice(1);if(sections.some(s=>s.id===id))select.value=id;show()}
+select.onchange=()=>{show();history.replaceState(null,'','#'+select.value)};
+window.onhashchange=locate;locate()
+</script></html>

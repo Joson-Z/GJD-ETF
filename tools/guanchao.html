@@ -1,0 +1,70 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 2026.11.27 历史复盘</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:680px;padding:16px;background:#f1f4f1;color:#173834;font:16px/1.65 system-ui}
+header,article{padding:18px;border-radius:16px;margin:10px 0;background:white}
+header{background:linear-gradient(125deg,#103431,#125e58);color:white}
+h1{font-size:24px;line-height:1.4}h2{font-size:20px;margin:28px 0 4px;scroll-margin-top:66px}
+nav{position:sticky;top:0;display:flex;background:#f1f4f1;z-index:2;justify-content:space-around}
+a,summary{color:#00685e;display:inline-block;padding:10px 0;cursor:pointer}
+summary{display:list-item}small,strong{display:block}small,p{font-size:14px;color:#526965}header small{color:#b5e8d9}
+.row{display:grid;grid-template-columns:auto 1fr 75px;gap:8px;align-items:center;text-align:right;font:14px/2.3 system-ui;font-variant-numeric:tabular-nums}
+span{position:relative;background:linear-gradient(90deg,#eef3f2 49.5%,#768984 50%,#eef3f2 50.5%);height:14px}
+i{position:absolute;background:#067e74;height:10px;top:2px}.row+.row i{background:#b47c2d}
+input[type=radio]{position:absolute;opacity:0}label{display:inline-block;padding:11px 20px;background:white;border-radius:12px;margin-bottom:10px;cursor:pointer}
+input[type=radio]:focus-visible+label{outline:2px solid teal}input[type=radio]:checked+label{background:#15534e;color:white}
+section{display:none}#d1:checked~.p1,#d5:checked~.p5,#d20:checked~.p20{display:block}
+body{overflow-wrap:anywhere;padding-bottom:calc(30px + env(safe-area-inset-bottom))}
+summary,a{min-height:44px}
+form{display:grid;gap:9px}
+form input,button{box-sizing:border-box;width:100%;min-width:0;max-width:100%;font:inherit;padding:10px;border:1px solid #b5cbc5;border-radius:10px;background:white;color:#173834}
+button{background:#15534e;color:white}
+@media(max-width:380px){body{padding-inline:10px}article,header{padding:13px}label{padding-inline:15px}h1{font-size:21px}}
+.axis{border-left:2px solid #8fb6ae;padding-left:14px;margin-left:6px}
+.axis article{position:relative}
+.axis article:before{content:"";position:absolute;left:-21px;top:24px;width:12px;height:12px;background:#08766a;border-radius:50%}
+.track{height:10px;background:#edf1ef;margin:10px 0;border-radius:5px;overflow:hidden}
+.track div{height:100%;background:#08766a}
+.ratio div{background:#b47c2d}
+#cash:checked~article .ratio,#ratio:checked~article .track:not(.ratio){display:none}
+.indices article{display:none}
+.indices label{padding:11px 8px;font-size:14px}
+#ix0:checked~.ix0,#ix1:checked~.ix1,#ix2:checked~.ix2{display:block}
+svg{width:100%;font:13px system-ui;fill:#425e59}
+</style>
+<header><small>观潮　/　历史复盘　2026.11.27</small>
+<h1>三个指数的历史组均扩份<br>谁在申购，仍待确认</h1>
+中证1000 的两只历史持仓样本分别增加 18.35% 和 73.89%。差距很大，只看中位数容易忽略这一点。
+</header>
+<nav><a href="#index">分时</a><a href="#units">份额对照</a><a href="#policy">政策时间轴</a><a href="#market">盘中异动</a></nav>
+<p>事后重建 · 12 月 2 日补采。盘中无法从这份记录获知当日最终份额。证监会要闻回溯不完整。</p>
+<article><small>11 月 27 日　/　按时间读市场</small>
+<strong>12:25　国务院发布政策部署</strong>
+<p>13:05 至 13:10，中证1000 和证券 ETF 同步放量上涨。中证1000 在 14:35 至 14:40 再次入选，成交额从 16.43 亿降至 6.75 亿。</p>
+<strong>19:10　证监会发布落实进展</strong>
+<p>这条消息晚于收盘。当天中证1000 历史组份额变化中位数为 +46.12%，只能在事后对照，无法据此认定盘中买方或政策效果。</p>
+<a href="#market">比较两次放量 ↓</a></article>
+<h2 id="index">政策发布前后，指数怎么走？</h2>
+<small>新浪行情 · 2026-11-27 · 较前收盘涨跌幅<br>浅黄为压缩的午休区间，橙点为 ETF 放量窗口结束时刻。</small>
+<div class="indices">@index</div>
+<p>中证1000 在 13:05–13:10 上涨 0.68%，14:35–14:40 微跌 0.03%。第二次 ETF 放量时，指数没有同步上涨。ETF 组内价格方向按开盘到收盘计算，指数按相邻五分钟收盘点比较。</p>
+<small>午间没有连续交易。上午指数已上涨，仅凭下午走势无法确定政策影响或买方身份。</small>
+<h2 id="units">同一指数，份额变化差多少？</h2>
+<p>历史组曾有实名持仓披露，对照组未核实实名持仓。比较各组总份额变化率的中位数。中线为零，左减右增，各周期单独缩放。每组对照仅一只。</p>
+<input id="d1" name="days" type="radio" checked><label for="d1">1 日</label>
+<input id="d5" name="days" type="radio"><label for="d5">5 日</label>
+<input id="d20" name="days" type="radio"><label for="d20">20 日</label>
+@panels
+<h2 id="policy">政策时间轴</h2>
+<p>政策部署、流动性操作和机构买入是三件不同的事。仅标日期的文件无法确定盘中先后。</p>
+@policy
+<h2 id="market">盘中异动</h2>
+<p>按时间排列各次简报入选的五分钟窗口。成交额包含买卖双方，不能当作净流入。收盘后发布的文件不能解释此前行情。</p>
+<article><b>为什么放量最大，成交额却很小？</b>
+<p>央企主题 11:25 窗口成交 866.88 万元，达到平时的 23.05 倍。中证1000 在 13:05 的倍数较低，实际成交额却约为前者的 190 倍。两者平时的成交规模不同。</p>
+<small>条长以入选窗口的最大值为基准。上方指数图覆盖三组宽基。</small></article>
+<input type="radio" id="cash" name="metric" checked><label for="cash">成交额</label>
+<input type="radio" id="ratio" name="metric"><label for="ratio">放量倍数</label>
+@timeline
+</html>
