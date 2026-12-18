@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import date
 from decimal import Decimal
 import json
@@ -91,9 +92,10 @@ class SouthboundTests(unittest.TestCase):
                 Settings.load(str(cfg), str(Path(tmp) / "m.sqlite"))
 
     def test_report_and_qq_heading(self):
-        summary = Summary(None, (), 0, 1, (), ())
+        summary = Summary(spikes=[], latest=None, missing=Counter(), short_history=Counter(), late=[])
         _, content = report.render(
             date(2026, 12, 18), "09:00", summary, [], None, [], [],
+            previous_day=date(2026, 12, 17),
             southbound_lines=["数据日 2026-12-17｜南向合计 净买入 8.00 亿港元"],
         )
         self.assertIn(southbound.HEADING, content)
