@@ -7,8 +7,7 @@ from pathlib import Path
 from tools.timeline import event_id
 from tools.observations import divergence, season_table
 from tools.outlook_research import BROAD, FOCUS, snapshot
-
-ROOT = Path(__file__).resolve().parents[1]
+from tools.paths import DIST, ROOT, write_dist
 PAGES = {
     'policy':'政策目录', 'wording':'例会措辞', 'timeline':'政策与资金', 'history':'历史资料库',
     'features':'特征管理', 'trends':'五年走势', 'daily':'盘中复盘', 'case':'历史专题',
@@ -39,7 +38,8 @@ def watch_series(days, research=None):
 def dashboard(days, data, values, policies):
     pages={}
     for key in PAGES:
-        path=ROOT/('guanchao.html' if key=='case' else f'guanchao-{key}.html')
+        name='guanchao.html' if key=='case' else f'guanchao-{key}.html'
+        path=DIST/name
         if path.exists():
             pages[key]=path.read_text('utf-8-sig')
     daily=None
@@ -67,6 +67,4 @@ def dashboard(days, data, values, policies):
              csv=(ROOT/'data/features.csv').read_text(encoding='utf8'))
     payload=json.dumps(obj,ensure_ascii=False,allow_nan=False,separators=(',',':')).replace('<',r'\u003c').replace('\u2028',r'\u2028').replace('\u2029',r'\u2029')
     html=(ROOT/'tools/app.html').read_text('utf-8-sig').replace('@BUNDLE',payload)
-    tmp=ROOT/'guanchao-app.tmp'
-    tmp.write_text(html,encoding='utf8')
-    tmp.replace(ROOT/'guanchao-app.html')
+    write_dist('guanchao-app.html',html)

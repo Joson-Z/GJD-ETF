@@ -39,6 +39,5 @@ def build(days,data,values,events):
         records.append(dict(e,id=event_id(e['url']),periods=periods))
     payload=json.dumps(dict(days=days,groups=groups,events=records),allow_nan=False).replace('<',r'\u003c')
     template=(ROOT/'tools/timeline.html').read_text(encoding='utf-8-sig')
-    tmp=ROOT/'guanchao-timeline.tmp'
-    tmp.write_text(template.replace('@DATA',payload),encoding='utf8')
-    tmp.replace(ROOT/'guanchao-timeline.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-timeline.html',template.replace('@DATA',payload))

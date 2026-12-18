@@ -107,6 +107,5 @@ def build(days,data,values,base,cut):
         if not db.execute('SELECT 1 FROM paired_trials WHERE hash=?',(digest,)).fetchone():
             db.execute("INSERT INTO paired_trials(hash,base,cut,payload) VALUES(?,?,?,?)",
                        (digest,base,cut,zlib.compress(payload)))
-    tmp=ROOT/'guanchao-matched.tmp'
-    tmp.write_text(display(results,days[-1],digest),encoding='utf8')
-    tmp.replace(ROOT/'guanchao-matched.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-matched.html',display(results,days[-1],digest))

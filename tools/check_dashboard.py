@@ -3,8 +3,8 @@ from pathlib import Path
 import sys
 from playwright.sync_api import sync_playwright
 
-ROOT=Path(__file__).resolve().parents[1]
-url=(ROOT/'guanchao-app.html').as_uri()
+from tools.paths import DIST, ROOT
+url=(DIST/'guanchao-app.html').as_uri()
 options={}
 if sys.argv[1:]==['--online']:
     url='https://tt-insight.com/guanchao/'

@@ -37,5 +37,6 @@ for day,src,url,title,size in items:
 page += """<script>const q=document.querySelector('input'),cards=[...document.querySelectorAll('article')];
 q.oninput=()=>{let n=0;for(const c of cards){c.hidden=!c.textContent.includes(q.value.trim());if(!c.hidden)n++}
 document.querySelector('#total').textContent=n+' 条匹配 · 清空搜索查看全部'};q.oninput()</script></html>"""
-(ROOT/'guanchao-history.html').write_text(page,encoding='utf8')
+from tools.paths import write_dist
+write_dist('guanchao-history.html', page)
 print(len(items),page.count('<article>'),sum(bool(r[-1]) for r in items),sum(r[-1] for r in rows))

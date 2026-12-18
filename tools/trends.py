@@ -63,12 +63,10 @@ def build(observe=False):
     render(days,data,rules,payload,observe,cut)
     from tools.split_trial import build as split_trial
     split_trial(days,data,rules,payload)
-    tmp = ROOT/'guanchao-trends.tmp'
-    tmp.write_text(page.replace('@DATA',payload),encoding='utf8')
-    tmp.replace(ROOT/'guanchao-trends.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-trends.html',page.replace('@DATA',payload))
     study = (ROOT/'tools/study.html').read_text(encoding='utf-8-sig')
-    tmp.write_text(study.replace('@DATA',payload),encoding='utf8')
-    tmp.replace(ROOT/'guanchao-study.html')
+    write_dist('guanchao-study.html',study.replace('@DATA',payload))
     from tools.dashboard import dashboard
     dashboard(days,data,values,policies)
     print(len(days),len(events),[(k,v['u'].count(None)) for k,v in data.items()])

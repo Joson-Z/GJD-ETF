@@ -11,7 +11,8 @@ import time
 import paramiko
 
 from tools.outlook_sync import PROJECT, payload
-from tools.publish_dashboard import ROOT, run
+from tools.paths import DIST, ROOT
+from tools.publish_dashboard import run
 
 FILES = ('__main__.py', 'qq.py', 'outlook.py')
 PINS = ('6725ead984', '58bd79b0d1')
@@ -78,7 +79,7 @@ def prepare(ssh, dest):
             compile(source,name,'exec')
             files[name]=source.encode()
         files['outlook.py']=(ROOT/'etf_monitor/outlook.py').read_bytes()
-        files['context.json']=payload((ROOT/'guanchao-app.html').read_text('utf8'))
+        files['context.json']=payload((DIST/'guanchao-app.html').read_text('utf8'))
         files['Dockerfile']=(f'FROM {IMAGE}:latest\nCOPY __main__.py qq.py outlook.py /app/etf_monitor/\n').encode()
         for name,data in files.items():
             with sftp.open(f'{dest}/{name}','wb') as f:

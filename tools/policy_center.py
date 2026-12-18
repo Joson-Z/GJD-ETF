@@ -110,7 +110,6 @@ def build(days,data,expected=None):
         <small>截至发布日近 7 / 30 个自然日入选政策材料 {r['density'][0]} / {r['density'][1]} 篇<br>
         本地正文采集 {escape(r['seen'][:19])}</small>
         <a href="{escape(r['url'])}">核对官方原文 ↗</a></details></article>""")
-    tmp=ROOT/'guanchao-policy.tmp'
-    tmp.write_text(html.replace('@CARDS',''.join(cards)),encoding='utf8')
-    tmp.replace(ROOT/'guanchao-policy.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-policy.html',html.replace('@CARDS',''.join(cards)))
     return rows

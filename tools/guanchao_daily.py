@@ -78,11 +78,9 @@ def refresh():
     if not days:
         raise ValueError("No complete sessions")
     payload = dict(days=days, series=data, times=[t[:5] for t in CLOCK], threshold=cfg['market']['threshold'])
-    target = ROOT / 'guanchao-daily.html'
+    from tools.paths import write_dist
     template = ROOT / 'tools/guanchao_daily.html'
-    temp = target.with_suffix('.tmp')
-    temp.write_text(template.read_text(encoding='utf-8-sig').replace('@DATA', json.dumps(payload, allow_nan=False)), encoding='utf8')
-    temp.replace(target)
+    write_dist('guanchao-daily.html', template.read_text(encoding='utf-8-sig').replace('@DATA', json.dumps(payload, allow_nan=False)))
 
 
 if __name__ == '__main__':

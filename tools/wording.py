@@ -135,6 +135,5 @@ def build(days,data,values,events,cut):
         if e['topic']=='资本市场工具':
             stages.append(f'<p><small>{e["day"]} · {e["stage"]}</small><a href="guanchao-timeline.html#{event_id(e["url"])}">{escape(e["title"])}</a></p>')
     page=template.replace('@N',str(len(releases))).replace('@OPTIONS',''.join(options)).replace('@PAGES',''.join(pages)).replace('@STAGES',''.join(stages))
-    tmp=ROOT/'guanchao-wording.tmp'
-    tmp.write_text(page,encoding='utf8')
-    tmp.replace(ROOT/'guanchao-wording.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-wording.html',page)

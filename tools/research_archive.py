@@ -83,6 +83,5 @@ def render(days,data,rules,payload,observe=False,cut=None):
             page+=f'<section><b>{escape(name)}</b>R001　{metric(signal)}<small>连跌对照　{metric(decline)}</small>R002　{metric(sync)}<small>全期对照　{metric(base)}</small></section>'
         page+=f'<small>快照 {digest[:12]} · 北京时间</small></details>'
     page+='<small>页面展示最近 30 个不同快照。相同输入、规则和计算代码重复执行只保留一份。份额变化无法识别申购者。</small></html>'
-    tmp=ROOT/'guanchao-research.tmp'
-    tmp.write_text(page,encoding='utf8')
-    tmp.replace(ROOT/'guanchao-research.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-research.html',page)

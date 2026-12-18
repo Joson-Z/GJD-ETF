@@ -114,9 +114,8 @@ def build(days,data,values,cut=None):
         protect(db,'r003_trials','hash')
         if not db.execute('SELECT 1 FROM r003_trials WHERE hash=?',(digest,)).fetchone():
             db.execute('INSERT INTO r003_trials VALUES(?,?,?,?)',(digest,RULE['version'],zlib.compress(blob),source))
-    tmp=ROOT/'guanchao-r003.tmp'
-    tmp.write_text(render(report,digest),encoding='utf8')
-    tmp.replace(ROOT/'guanchao-r003.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-r003.html',render(report,digest))
     from tools.matched import build as paired
     paired(days,data,values,digest,cut)
     return groups

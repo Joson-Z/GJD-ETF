@@ -72,9 +72,8 @@ def build(days,data,cut=None):
     payload=json.dumps(dict(controls=controls,days=days,catalog=catalog,values=values,
                             pools={k:v['c'] for k,v in data.items()}),allow_nan=False)
     html=(ROOT/'tools/features.html').read_text(encoding='utf-8-sig')
-    temp=ROOT/'guanchao-features.tmp'
-    temp.write_text(html.replace('@DATA',payload),encoding='utf8')
-    temp.replace(ROOT/'guanchao-features.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-features.html',html.replace('@DATA',payload))
 
     from tools.r003 import build as build_trial
     build_trial(days,data,values,cut)

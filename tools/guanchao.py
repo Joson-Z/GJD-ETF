@@ -92,4 +92,5 @@ def build():
 
 
 if __name__ == "__main__":
-    (ROOT / "guanchao.html").write_text(build(), encoding="utf-8")
+    from tools.paths import write_dist
+    write_dist("guanchao.html", build())

@@ -10,8 +10,7 @@ import time
 
 import paramiko
 import requests
-
-ROOT=Path(__file__).resolve().parents[1]
+from tools.paths import DIST, ROOT
 BASE='https://tt-insight.com/guanchao/'
 LOGIN=ROOT/'data/guanchao-access.txt'
 REMOTE='/home/ubuntu/.guanchao-release'
@@ -105,7 +104,7 @@ fi''')
         print('authenticated',previous,flush=True)
         if previous not in (200,403,404):
             raise ValueError('login failed')
-        html=(ROOT/'guanchao-app.html').read_text('utf8')
+        html=(DIST/'guanchao-app.html').read_text('utf8')
         if '@BUNDLE' in html or len(html)<100000:
             raise ValueError('invalid dashboard')
         html=html.replace('<title>', '<link rel="manifest" href="app.webmanifest" crossorigin="use-credentials"><link rel="icon" href="icon.svg"><meta name="apple-mobile-web-app-capable" content="yes"><title>',1)

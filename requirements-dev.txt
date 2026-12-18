@@ -1,0 +1,4 @@
+-r requirements.txt
+paramiko>=3.4
+bcrypt>=4.1
+playwright>=1.45

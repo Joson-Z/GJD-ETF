@@ -4,9 +4,9 @@
 
 ## 观潮手机仪表盘
 
-手机浏览器打开 [观潮](https://tt-insight.com/guanchao/)，按本机 `data/guanchao-access.txt` 第二、三行输入独立用户名和密码。可从浏览器菜单添加到主屏幕。凭据文件仅供本机查看，请勿转发或提交。首页日期对应收盘快照，五分钟复盘另列数据日期。刷新按钮读取最近一次发布，离线版直接打开 `guanchao-app.html`。
+手机浏览器打开 [观潮](https://tt-insight.com/guanchao/)，按本机 `data/guanchao-access.txt` 第二、三行输入独立用户名和密码。可从浏览器菜单添加到主屏幕。凭据文件仅供本机查看，请勿转发或提交。首页日期对应收盘快照，五分钟复盘另列数据日期。刷新按钮读取最近一次发布，离线版直接打开 `dist/guanchao-app.html`。
 
-在已配置 SSH 主机密钥和发布凭据的电脑上，先运行 `python -m tools.guanchao_daily` 更新盘中复盘，再运行 `python -m tools.history update`。确认历史库更新成功、数据齐全后运行 `python tools/publish_dashboard.py`，无需重复初始化。发布依赖 Paramiko 和 Requests，主机地址沿用本机 `data/deploy_upgrade.py`。脚本核对独立认证、上传文件摘要及公网响应。可用安装了 Playwright 和 Edge 的环境运行 `python tools/check_dashboard.py --online` 检查线上页面。
+在已配置 SSH 主机密钥和发布凭据的电脑上，先运行 `python -m tools.guanchao_daily` 更新盘中复盘，再运行 `python -m tools.history update`。确认历史库更新成功、数据齐全后运行 `python tools/publish_dashboard.py`，无需重复初始化。发布和页面检查依赖见 `requirements-dev.txt`（Paramiko、Bcrypt、Playwright），主机地址沿用本机 `data/deploy_upgrade.py`。脚本核对独立认证、上传文件摘要及公网响应。可用安装了 Playwright 和 Edge 的环境运行 `python tools/check_dashboard.py --online` 检查线上页面。
 
 QQ 详情链接默认关闭。仅在启用新版机器人并同时设置 `QQ_ALLOW_URLS=1` 和 `QQ_DASHBOARD_LINK=1` 时，简报会附上观潮网址。开启前请确认 QQ 允许发送相关域名，开启后简报也会保留原有公告链接。
 

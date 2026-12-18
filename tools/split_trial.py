@@ -134,6 +134,5 @@ def build(days,data,rules,payload):
     with closing(sqlite3.connect(ROOT/'data/research.sqlite')) as db,db:
         db.execute('CREATE TABLE IF NOT EXISTS split_trials(hash TEXT PRIMARY KEY,base TEXT,report BLOB,formula BLOB)')
         db.execute('INSERT OR IGNORE INTO split_trials VALUES(?,?,?,?)',(digest,base,zlib.compress(blob),source))
-    tmp=ROOT/'guanchao-splits.tmp'
-    tmp.write_text(display(report,digest),encoding='utf8')
-    tmp.replace(ROOT/'guanchao-splits.html')
+    from tools.paths import write_dist
+    write_dist('guanchao-splits.html',display(report,digest))
