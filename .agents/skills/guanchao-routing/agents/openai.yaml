@@ -1,0 +1,4 @@
+interface:
+  display_name: "观潮开发分档"
+  short_description: "默认使用 Low 推进观潮开发，按需拆分设计、研究和审计任务"
+  default_prompt: "使用 $guanchao-routing 判断本次任务的推理档位并生成必要的交接提示。"
