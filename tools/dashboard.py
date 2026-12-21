@@ -5,6 +5,7 @@ import tomllib
 from contextlib import closing
 from pathlib import Path
 from tools.timeline import event_id
+from tools.core_analysis import build as core_analysis
 from tools.observations import divergence, season_table
 from tools.outlook_research import BROAD, FOCUS, snapshot
 from tools.paths import DIST, ROOT, write_dist
@@ -28,7 +29,7 @@ def watch_series(days, research=None):
                     LEFT JOIN units u ON u.day=d.day AND u.code=?
                     WHERE d.symbol=? AND d.day BETWEEN ? AND ?""",(code,symbol,days[0],days[-1]))}
                 aligned=[rows.get(d) for d in days]
-                if research is not None and code in (*BROAD, FOCUS):
+                if research is not None and code in (*BROAD, FOCUS, '515980'):
                     research[code]=aligned
                 result[code]=dict(group=group,rows=aligned[-60:],signals=divergence(aligned),
                                   start=min(rows,default=None))
@@ -61,6 +62,7 @@ def dashboard(days, data, values, policies):
     research={}
     watch=watch_series(days,research)
     obj=dict(days=days[-60:],series=series,news=news,daily=daily,count=len(days),
+             analysis=core_analysis(days,data['沪深300']['p'],news,research),
              watch=watch,intraday=intraday,seasons=season_table(days[-1]),
              outlook=snapshot(days,research,news),
              fields=len(next(iter(values.values()))),pages=pages,titles=PAGES,

@@ -32,7 +32,7 @@ nav{border-top:1px solid #dfe8e5;padding-bottom:env(safe-area-inset-bottom)}
 .brief{border-left:4px solid #18826f}.brief .line{font-size:14px;flex-wrap:wrap}
 @media(max-width:380px){.hero strong{font-size:26px}.hero{padding:14px}.hero footer small{font-size:10px}}
 details{border-top:1px solid #e2eeea;margin-top:8px}summary{padding:12px 0;cursor:pointer;font-weight:600}details .row{grid-template-columns:42px 1fr 1fr;font-size:13px}#watch h3{margin-top:15px}</style>
-<div id="shell"><header><div id="bar"></div></header><div id="view"><main></main></div><div id="detail" hidden></div><nav><div class="tabs"></div></nav></div>
+<div id="shell"><header><div id="bar"></div></header><div id="view"><div id="update-warning" role="status" hidden style="background:#fff0d6;color:#6d3900;padding:12px 16px;font-size:14px"></div><main></main></div><div id="detail" hidden></div><nav><div class="tabs"></div></nav></div>
 <script>
 const B=@BUNDLE;
 const $=q=>document.querySelector(q), D=B.days.at(-1),names=Object.keys(B.series),tabs=['首页','政策','国家队','市场','研究'];
@@ -122,6 +122,86 @@ function nextSession(){
  (p?'<p>半导体设备 588170 能否收在 '+p.toFixed(3)+' 以上？再核对最新份额，区分反弹与持续承接。</p>':'')+
  '<small>仅按三只 ETF 的下跌家数分组，不代表全市场。历史统计从 '+B.outlook.start+' 开始，排除最新日，不能当作预测概率。</small>');
 }
+function policyReview(){
+ const rows=B.analysis.policy, horizons=[1,5,10,20];
+ const groups=[...new Set(rows.map(r=>r.label))];
+ const med=a=>{
+  a.sort((x,y)=>x-y);
+  const n=a.length;
+  return n?num((a[(n-1)>>1]+a[n>>1])/2,'%')+' · '+n+'次':'待补';
+ };
+ const latest=rows.filter(r=>r.label==='工具实施与结果').at(-1);
+ return card('政策落地后，市场怎么走？',
+  '<small>沪深 300 指数 · 截至 '+D+' · 收录 '+rows.length+' 个公告日</small>'+
+  (latest?'<p>最近一条实施或结果记录</p>'+policy.filter(e=>e.day===latest.day&&['推进实施','启动实施','操作结果'].includes(e.stage)).map(news).join(''):'')+
+  '<p>按阶段查看涨跌幅中位数和有效次数</p>'+
+  groups.map(g=>{
+   const set=rows.filter(r=>r.label===g);
+   return '<details '+(g==='工具实施与结果'?'open':'')+'><summary>'+esc(g)+' · '+set.length+' 日</summary>'+
+    horizons.map((h,i)=>'<div class="line"><span>'+h+' 个交易日</span><b>'+med(set.map(r=>r.values[i]).filter(Number.isFinite))+'</b></div>').join('')+
+    set.slice().reverse().map(r=>'<details><summary>'+r.day+' · 逐条核查</summary><small>起算收盘 '+(r.start||'待补')+'</small><p>'+
+      horizons.map((h,i)=>h+'日 '+num(r.values[i],'%')).join(' / ')+'</p>'+
+      policy.filter(x=>x.day===r.day&&['资本市场工具','稳市与汇金'].includes(x.topic)).map(news).join('')+'</details>').join('')+'</details>';
+  }).join('')+'<small>仅含资本市场工具及稳市与汇金主题。同日合并，多阶段单列。公告日后的首个交易日收盘起算，未走满的区间不计。历史补录，区间可能重叠，样本少，不能据此判断政策效果或预测涨跌。</small>');
+}
+function ownership(){
+ const rows=B.analysis.holders;
+ return card('汇金持仓 · 按报告期核对','<small>沪深 300 ETF · 仅计已核实名的两家法人 · 截至 '+D+'</small>'+
+ (rows.length?rows.map(line=>{
+  const [title,url]=line.split(' · https://');
+  return url&&/^pdf[.]dfcfw[.]com[/]pdf[/][A-Za-z0-9_.-]+$/.test(url)?
+   '<a class="link" href="https://'+url+'" target="_blank" rel="noopener noreferrer"><div>'+esc(title)+'</div></a>':'<p>'+esc(line)+'</p>';
+ }).join(''):'<p>暂无可核对的持仓报告。</p>')+
+ '<small>披露日次日才纳入。新报告未列实名表时，不能推断清仓或仍持有。份额变化不能识别买方。</small>');
+}
+function pairedReview(){
+ const a=B.analysis.equipment, st=a.study;
+ const sFmt=s=>s&&s.valid?s.up+'/'+s.valid+' · '+num(s.median_ret,'%'):'暂无样本';
+ let studyHtml='';
+ if(st&&st.modes){
+  const m=st.modes;
+  const modeRows=[
+   ['单独去重',m.independent['5'].case],
+   ['共同去重',m.shared['5'].case],
+   ['允许重叠',m.overlap['5'].case],
+   ['先锁窗',m.lock_first_independent['5'].case],
+   ['T+2起5日',m.independent['5_lag2'].case]
+  ];
+  studyHtml='<details open><summary>三种去重与敏感性对照（588170 · 5日）</summary>'+
+   '<small>连续 2 日触发 '+st.consec2_triggers+' 次（'+(st.start||'')+' 至 '+(st.end||D)+'）。共同去重会因前一日单日下跌扩份抢占时钟而大幅缩样。</small>'+
+   '<div class="row"><small>口径</small><small>上涨/有效 · 中位</small><small>回撤 / 超300</small></div>'+
+   modeRows.map(([k,s])=>'<div class="row compact"><span>'+k+(s.small_sample?'*':'')+'</span><span>'+sFmt(s)+'</span><span>'+num(s.mdd_median,'%')+' / '+num(s.excess_hs300,'点')+'</span></div>').join('')+
+   '<small>* 标示有效样本不足 20 次；单独去重仅保窗口不重叠，不保统计独立。超 300 基准使用沪深 300 指数。</small></details>'+
+   '<details><summary>多期限表现（1 / 3 / 5 / 10 / 20 日 · 单独去重）</summary>'+
+   '<div class="row"><small>期限</small><small>上涨/有效 · 中位</small><small>最差回撤 / 超300</small></div>'+
+   [['1','1日'],['3','3日'],['5','5日'],['10','10日'],['20','20日'],['5_lag2','T+2起']].map(([hk,hl])=>{
+    const s=m.independent[hk].case;
+    return '<div class="row compact"><span>'+hl+(s.small_sample?'*':'')+'</span><span>'+sFmt(s)+'</span><span>'+num(s.mdd_worst,'%')+' / '+num(s.excess_hs300,'点')+'</span></div>';
+   }).join('')+'</details>'+
+   '<details><summary>预固定条件分别报告（5日 · 单独去重，不可相加）</summary>'+
+   '<div class="row"><small>条件</small><small>上涨/有效 · 中位</small><small>超300(配对)</small></div>'+
+   st.conditions.map(c=>{
+    const s=c.horizons['5'];
+    return '<div class="row compact"><span>'+esc(c.name)+(s.small_sample?'*':'')+'</span><span>'+sFmt(s)+'</span><span>'+num(s.excess_hs300,'点')+' ('+s.excess_hs300_n+')</span></div>';
+   }).join('')+'</details>'+
+   '<details><summary>逐笔复核连续2日触发样本（'+st.audit_5d.length+' 次）</summary>'+
+   st.audit_5d.slice().reverse().map(r=>
+    '<p><b>'+r.day+'</b> · 价 '+num(r.price_chg,'%')+' · 份 '+num(r.share_chg,'%')+' · '+esc(r.vol_status)+'</p>'+
+    '<small>'+(r.start||'待补')+' 至 '+(r.end||'待补')+'｜5日 '+num(r.ret,'%')+'｜回撤 '+num(r.mdd,'%')+'｜超300 '+num(r.ex_hs300,'点')+'<br>单独：'+esc(r.independent_status)+'｜共同：'+esc(r.shared_status)+'</small>').join('')+'</details>';
+ }
+ return card('588170 · 跑赢了谁？','<small>下跌扩份后，次日收盘起算 5 个交易日 · 截至 '+D+'</small>'+
+ '<p>连续两天价跌且扩份，与其余价跌扩份日相比</p>'+
+ '<div class="row"><small>中位数</small><small>连续两天</small><small>其余样本</small></div>'+
+ ['设备涨跌','比 510300','比 515980'].map((k,i)=>'<div class="row"><small>'+k+'</small>'+a.groups.map(g=>'<span>'+num(g[i][2],i?'点':'%')+'</span>').join('')+'</div>').join('')+
+ '<p>连续组 '+a.groups[0][0][0]+' 次，其他组 '+a.groups[1][0][0]+' 次。'+(Math.min(...a.groups.map(g=>g[0][0]))<20?'样本少，暂不判断优势。':'')+'</p>'+
+ '<small>点为百分点。逐次用设备收益减沪深 300 ETF 或人工智能 ETF 收益，再取中位数。共用原研究去重窗口，另排除基准不可比 '+a.excluded+' 次。</small>'+
+ studyHtml+
+ '<details><summary>放量与缩量有何不同？</summary><small>合并两组，按当日成交量与此前 5 日中位数比较。展示设备上涨次数 / 有效次数及涨跌幅中位数。</small>'+
+ a.volume.map((v,i)=>'<div class="line"><span>'+(i?'低于中位':'达到或高于中位')+'</span><b>'+tally(v)+'</b></div>').join('')+'</details>'+
+ '<details><summary>逐笔复核原共同去重样本</summary>'+a.events.slice().reverse().map(e=>
+ '<p><b>'+e.day+' · '+(e.match?'连续两天':'其他')+'</b>　量比 '+num(e.ratio,'倍')+'</p><small>'+e.start+' 至 '+e.end+'<br>设备 '+num(e.values[0],'%')+'　比 300 '+num(e.values[1])+'　比 AI '+num(e.values[2])+'</small>').join('')+'</details>'+
+ '<small>使用未复权价格，单日跳变超过 21% 排除，分红折算仍可能影响结果。未验证份额在起算时已披露，仅供事后复盘。</small>');
+}
 function depth(){
  if(!B.outlook)return '';
  const study=B.outlook.focus.study;
@@ -184,10 +264,10 @@ function home(){
 function renderTab(){
  const v=B.series[selected];
  if(!tab)return home();
- if(tab===1)return grid(card('政策观察',link('wording','央行例会改了哪些话？','逐季对照原文，查看后续工具公告')+link('timeline','政策与资金时间轴','比较发布前后 5、10、20 个交易日')+link('policy','政策与机构披露目录',B.news.length+' 篇入选材料')+links(['history'])),card('资本市场与稳市',policy.filter(r=>['稳市与汇金','资本市场工具','市场制度'].includes(r.topic)).slice(0,6).map(news).join('')));
- if(tab===2)return segments()+grid(card('样本资金 · '+D,'<small>'+v.codes.join(' / ')+' · 当日估算净申购</small><strong>'+num(v.flow_1.at(-1))+'</strong> 亿元'+chart(v.flow_1.slice(-20),true)+'<small>近 20 日，红色为净申购，绿色为净赎回，灰色为缺数。</small><p>近 5 日合计 '+num(v.flow_5.at(-1),' 亿元')+'<br>连续净申购 '+(v.flow_run.at(-1)??'—')+' 天</p>'+links(['features','trends'])),card('国家队直接证据',direct.map(news).join('')+'<small>以上为已收录的机构自述。样本资金变化不能证明国家队买卖。历史披露日不等于交易日。</small>'+link('policy','核对机构公告与计划'))+card('同指数份额对照','<small>历史披露组减对照组 · 日扩份率中位数差</small><strong>'+num(v.rate_gap.at(-1))+'</strong> 个百分点<p>每组只有一只对照 ETF，样本不全时留空。</p>'));
+ if(tab===1)return policyReview()+grid(card('政策观察',link('wording','央行例会改了哪些话？','逐季对照原文，查看后续工具公告')+link('timeline','政策与资金时间轴','比较发布前后 5、10、20 个交易日')+link('policy','政策与机构披露目录',B.news.length+' 篇入选材料')+links(['history'])),card('资本市场与稳市',policy.filter(r=>['稳市与汇金','资本市场工具','市场制度'].includes(r.topic)).slice(0,6).map(news).join('')));
+ if(tab===2)return ownership()+segments()+grid(card('样本资金 · '+D,'<small>'+v.codes.join(' / ')+' · 当日估算净申购</small><strong>'+num(v.flow_1.at(-1))+'</strong> 亿元'+chart(v.flow_1.slice(-20),true)+'<small>近 20 日，红色为净申购，绿色为净赎回，灰色为缺数。</small><p>近 5 日合计 '+num(v.flow_5.at(-1),' 亿元')+'<br>连续净申购 '+(v.flow_run.at(-1)??'—')+' 天</p>'+links(['features','trends'])),card('国家队直接证据',direct.map(news).join('')+'<small>以上为已收录的机构自述。样本资金变化不能证明国家队买卖。历史披露日不等于交易日。</small>'+link('policy','核对机构公告与计划'))+card('同指数份额对照','<small>历史披露组减对照组 · 日扩份率中位数差</small><strong>'+num(v.rate_gap.at(-1))+'</strong> 个百分点<p>每组只有一只对照 ETF，样本不全时留空。</p>'));
  if(tab===3)return watchPanel()+segments()+grid(card(selected+' · 收盘走势','<strong>'+v.price.at(-1).toFixed(2)+'</strong> 点　'+color(v.price_1.at(-1),'%')+chart(v.price,false)+links(['trends'])),card('市场复盘',(B.daily?link('daily','五分钟放量复盘','独立行情批次 · 截至 '+B.daily):'')+links(['timeline','case','close','review'])));
- return seasons()+depth()+grid(card('研究中心',link('research','规则、版本与前瞻观察','R001 / R002 · 试运行')+link('features','特征管理与导出',B.fields+' 项特征 · '+B.count+' 个交易日')+links(['study','splits'])),card('R003 · 历史探索','<small>配对结果对时间窗口敏感，尚未启用前瞻验证。</small>'+links(['r003','matched'])));
+ return pairedReview()+depth()+seasons()+grid(card('研究中心',link('research','规则、版本与前瞻观察','R001 / R002 · 试运行')+link('features','特征管理与导出',B.fields+' 项特征 · '+B.count+' 个交易日')+links(['study','splits'])),card('R003 · 历史探索','<small>配对结果对时间窗口敏感，尚未启用前瞻验证。</small>'+links(['r003','matched'])));
 }
 </script>
 <script>
@@ -224,4 +304,21 @@ window.addEventListener('message',e=>{
 });
 $('main').onclick=e=>{const b=e.target.closest('button[data-i]');if(b){selected=names[+b.dataset.i];$('main').innerHTML=renderTab()}};
 window.onhashchange=route;route();
+async function checkUpdate(){
+ if(location.protocol!=='https:')return;
+ const box=document.getElementById('update-warning'),day=B.days.at(-1);
+ try{
+  const res=await fetch('./refresh-status.json',{cache:'no-store'});
+  if(!res.ok)throw Error();
+  const status=await res.json(),age=Date.now()-Date.parse(status.time);
+  if(!Number.isFinite(age)||age>15*3600000)throw Error();
+  box.textContent=status.state==='blocked'?'本轮更新未完成，页面数据截至 '+day+'。请等下一次核验。':
+    status.day!==day?'新数据已发布，请刷新页面。':'';
+ }catch{
+  box.textContent='暂时无法确认自动更新状态，页面数据截至 '+day+'。';
+ }
+ box.hidden=!box.textContent;
+}
+checkUpdate();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkUpdate()});
 </script></html>

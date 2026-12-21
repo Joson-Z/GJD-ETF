@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 588170 行业对照与稳健性验证</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f4;color:#143836;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-x:hidden}
+.wrap{max-width:1040px;margin:0 auto;padding:14px 12px 40px}
+.hero{background:linear-gradient(135deg,#0d3737,#1c5d58);color:#fff;border-radius:16px;padding:18px;margin-bottom:14px}
+.hero h1{margin:0 0 6px;font-size:20px;line-height:1.35}
+.hero small{color:#c7e5de;display:block;margin-top:2px}
+.kpi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+.kpi{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:10px 12px}
+.kpi .label{font-size:12px;color:#cde7e1}
+.kpi .val{font-size:18px;font-weight:700;margin:3px 0}
+.kpi .sub{font-size:11.5px;color:#d6ede7;word-break:break-word}
+.card{background:#fff;border-radius:14px;padding:14px;margin-bottom:14px;box-shadow:0 2px 6px rgba(16,52,48,.05)}
+h2{margin:0 0 8px;font-size:16px}
+h3{margin:12px 0 6px;font-size:14.5px;color:#184e4a}
+.note{font-size:12.5px;color:#526b69;margin:6px 0}
+.warn{background:#fff4e0;color:#6c3e00;border-left:3px solid #d48806;padding:8px 10px;border-radius:6px;font-size:12.5px;margin:8px 0}
+.danger{background:#fff1f0;color:#820014;border-left:3px solid #cf1322;padding:8px 10px;border-radius:6px;font-size:12.5px;margin:8px 0}
+.bar{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 10px}
+.bar button{border:1px solid #c6dcd6;background:#f7fbfa;color:#143836;border-radius:8px;padding:6px 10px;font-size:13px;cursor:pointer;min-height:36px}
+.bar button.on{background:#124c47;color:#fff;border-color:#124c47}
+.tbl-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:600px}
+th,td{padding:7px 6px;border-bottom:1px solid #e6efec;text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:#4f6b68;font-weight:600;background:#f8fbfa}
+.pos{color:#be4531;font-weight:600}
+.neg{color:#0b755d;font-weight:600}
+.badge{display:inline-block;padding:2px 6px;border-radius:5px;font-size:11.5px;background:#e8f3f0;color:#115f52}
+.badge.low{background:#fff1d6;color:#7a4500}
+details{border-top:1px solid #e5eeeb;padding-top:6px;margin-top:8px}
+summary{cursor:pointer;font-weight:600;padding:4px 0}
+.ev{border-top:1px solid #edf3f1;padding:8px 0;font-size:13px}
+.ev-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-weight:600}
+.ev-sub{font-size:12px;color:#526b69;margin-top:2px;word-break:break-word}
+@media(max-width:720px){.kpi-grid{grid-template-columns:1fr}}
+@media(max-width:440px){.wrap{padding:10px 8px 28px}.card{padding:12px}table{font-size:12px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <h1>588170 行业对照与稳健性验证（第二轮探索性复核）</h1>
+    <small id="meta"></small>
+    <small>以下是同一批历史样本的探索性复核。未复权收益不能用来预测涨跌，份额变化也无法识别买方。</small>
+    <div id="hero-kpis" class="kpi-grid"></div>
+  </div>
+  <div id="baseline-banner"></div>
+  <div id="main-card" class="card"></div>
+  <div id="match-card" class="card"></div>
+  <div id="industry-card" class="card"></div>
+  <div id="dd-card" class="card"></div>
+  <div id="events-card" class="card"></div>
+</div>
+<script>
+const D = @DATA;
+let modeKey = 'primary', indPeriod = 'common', evScope = 'main_expanded', evStatus = 'all';
+const esc = s => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const fmt = (v, u='') => v == null ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(2) + u;
+const cls = v => v == null ? '' : (v > 0 ? 'pos' : v < 0 ? 'neg' : '');
+const modeLabels = {
+  primary: '主视图（各组先锁后审 · T+1起5日）',
+  shared: '共同去重（单时钟先锁后审）',
+  overlap: '允许重叠（全量有效）',
+  lag2: 'T+2起算5日（各组先锁后审）'
+};
+
+function renderHero() {
+  const b = D.baseline, m = D.main.modes.primary, ind = D.industry.same_day;
+  document.getElementById('meta').textContent =
+    `588170 固定区间 ${D.meta.fixed_start} 至 ${D.meta.fixed_end}（${D.meta.fixed_days}日）· 行业参照 512480 / 159995（${D.meta.early_start} 至 ${D.meta.fixed_end}）`;
+  const spreadTxt = fmt(m.median_spread_pct, ' 个百分点');
+  const lag = D.main.modes.lag2.median_spread_pct;
+  const eqExp = ind.expanded.excess_eq_mean, eqNon = ind.not_expanded.excess_eq_mean;
+  document.getElementById('hero-kpis').innerHTML = `
+    <div class="kpi">
+      <div class="label">大盘涨、设备跌后，扩份组与未扩份组相差多少？</div>
+      <div class="val">${spreadTxt}</div>
+      <div class="sub">5 日收益中位数分别为 ${fmt(m.expanded.median_ret,'%')}（${m.expanded.valid} 次）和 ${fmt(m.not_expanded.median_ret,'%')}（${m.not_expanded.valid} 次）。差值按原始精度计算。</div>
+    </div>
+    <div class="kpi">
+      <div class="label">扩份日，设备相对同期半导体行业表现如何？</div>
+      <div class="val">${fmt(eqExp,' 个百分点')}</div>
+      <div class="sub">逐笔减去两只行业 ETF 的等权收益后取中位数（${ind.expanded.excess_eq_mean_n} 次）。未扩份组为 ${fmt(eqNon,' 个百分点')}（${ind.not_expanded.excess_eq_mean_n} 次）。</div>
+    </div>
+    <div class="kpi">
+      <div class="label">晚一天起算，组间差值怎样变化？</div>
+      <div class="val">${fmt(lag,' 个百分点')}</div>
+      <div class="sub">改为 T+2 至 T+7 并重新去重。${b.ok && lag * m.median_spread_pct < 0 ? '差值方向反转。' : ''}入选日期也会改变，无法单独归因于延后一天。${m.not_expanded.small_sample || m.expanded.small_sample ? '主对照有一组不足 20 次。' : ''}</div>
+    </div>`;
+
+  const banner = document.getElementById('baseline-banner');
+  if (!b.ok) {
+    document.getElementById('hero-kpis').hidden = true;
+    document.getElementById('hero-kpis').replaceChildren();
+    banner.innerHTML = `<div class="danger">第一轮基线复现存在差异（已停止方向性结论）：${esc(JSON.stringify(b.diffs))}</div>`;
+  } else {
+    banner.innerHTML = '';
+  }
+}
+
+function renderMain() {
+  const m = D.main.modes[modeKey];
+  const rows = [
+    ['扩份组（份额净增）', m.expanded],
+    ['未扩份组（持平或缩份）', m.not_expanded]
+  ];
+  const st = D.main.starting_points;
+  document.getElementById('main-card').innerHTML = `
+    <h2>一、主对照：大盘上涨且 588170 下跌时，扩份 vs 未扩份</h2>
+    <div class="bar">${Object.entries(modeLabels).map(([k,n]) =>
+      `<button class="${modeKey===k?'on':''}" onclick="modeKey='${k}';renderMain()">${esc(n)}</button>`).join('')}</div>
+    <p class="note">未扩份组触发日构成（全部合格触发日）：持平 ${D.main.share_subcounts.flat} 次、缩份 ${D.main.share_subcounts.shrink} 次；因缺份额/非正/跳价未归组 ${D.main.share_subcounts.excluded_trigger} 次。当前视图跨组收益窗口重叠事件对数：${m.cross_group_overlap_pairs} 对（不宣称统计独立）。</p>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>分组</th><th>触发</th><th>占用</th><th>缺数/异常</th><th>尾未满</th><th>有效</th><th>上涨(比例)</th><th>收益中位</th><th>回撤中位/最差</th><th>超额沪深300(配对)</th></tr></thead>
+      <tbody>${rows.map(([name,s]) => `<tr>
+        <td>${esc(name)} ${s.small_sample?'<span class="badge low">样本&lt;20</span>':''}</td>
+        <td>${s.triggered}</td><td>${s.occupied}</td><td>${s.invalid_or_jump}</td><td>${s.tail_incomplete}</td>
+        <td>${s.valid}</td>
+        <td>${s.valid?`${s.up}/${s.valid} (${s.up_rate}%)`:'—'}</td>
+        <td class="${cls(s.median_ret)}">${fmt(s.median_ret,'%')}</td>
+        <td>${fmt(s.mdd_median,'%')} / ${fmt(s.mdd_worst,'%')}</td>
+        <td class="${cls(s.excess_hs300)}">${fmt(s.excess_hs300,'点')} (${s.excess_hs300_n})</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <p class="note"><strong>扩份组减未扩份组收益中位数差：</strong><span class="${cls(m.median_spread_pct)}">${m.median_spread_pct==null?'—（存在零样本组）':fmt(m.median_spread_pct,' 个百分点')}</span>（组间中位数相减，区别于单事件超额指数收益）。</p>
+    <div class="warn">主视图起点特征中位数核查：扩份组 T 日 ETF 涨跌 ${fmt(st.expanded.etf_chg_med,'%')} / 沪深300 ${fmt(st.expanded.hs300_chg_med,'%')} / 近20日回撤 ${fmt(st.expanded.dd20_med,'%')}；未扩份组分别为 ${fmt(st.not_expanded.etf_chg_med,'%')} / ${fmt(st.not_expanded.hs300_chg_med,'%')} / ${fmt(st.not_expanded.dd20_med,'%')}。缺乏真实公告时戳时，不能证明 T+1 或 T+2 当时可交易。</div>`;
+}
+
+function renderMatch() {
+  const mp = D.main.matched_drop;
+  document.getElementById('match-card').innerHTML = `
+    <h2>二、预先固定相近跌幅配对对照（同年、更早、已完结窗口、跌幅差 ≤1 个百分点、不复用）</h2>
+    <p class="note">主视图扩份有效事件 ${mp.total_cases} 次：配对成功 <b>${mp.matched_count}</b> 对，未匹配 <b>${mp.unmatched_count}</b> 次。${mp.matched_count < 20 ? '<span class="badge low">配对不足 20 对，不足以判断</span>' : ''}</p>
+    <p class="note">配对组 5 日收益中位数：扩份 ${fmt(mp.case_median_ret,'%')} vs 对照未扩份 ${fmt(mp.ctrl_median_ret,'%')}，配对逐笔差中位数 <span class="${cls(mp.pair_diff_median)}">${fmt(mp.pair_diff_median,' 点')}</span>。</p>
+    <details open><summary>展开/收起全部配对与未匹配明细（${mp.pairs.length} 条）</summary>
+      ${mp.pairs.map(p => `<div class="ev">
+        <div class="ev-top">
+          <span>扩份日 ${p.case_day}（当日 ${fmt(p.case_etf_chg,'%')}，5日 ${fmt(p.case_ret,'%')}）</span>
+          <span>${p.matched ? `配对 ${p.ctrl_day}（当日 ${fmt(p.ctrl_etf_chg,'%')}，5日 ${fmt(p.ctrl_ret,'%')}）· 差 ${fmt(p.diff_ret,'个百分点')}` : esc(p.unmatched_reason)}</span>
+        </div>
+        <div class="ev-sub">扩份窗口 ${p.case_start}→${p.case_end}${p.matched ? ` ｜ 对照窗口 ${p.ctrl_start}→${p.ctrl_end} ｜ 跌幅差 ${fmt(p.drop_gap,'点')}` : ''}</div>
+      </div>`).join('')}
+    </details>`;
+}
+
+function renderIndustry() {
+  const sd = D.industry.same_day;
+  const pr = D.industry.periods[indPeriod];
+  document.getElementById('industry-card').innerHTML = `
+    <h2>三、半导体行业对照（512480 半导体、159995 芯片）</h2>
+    <h3>3.1 在 588170 主视图有效日上的同期行业表现</h3>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>588170 分组</th><th>588170中位</th><th>512480中位(n)</th><th>159995中位(n)</th><th>588170减512480</th><th>588170减159995</th><th>588170减等权行业(n)</th></tr></thead>
+      <tbody>${[['扩份组',sd.expanded],['未扩份组',sd.not_expanded]].map(([name,x]) => `<tr>
+        <td>${name}</td>
+        <td class="${cls(x.focus_median)}">${fmt(x.focus_median,'%')}</td>
+        <td>${fmt(x.r512480_median,'%')} (${x.r512480_n})</td>
+        <td>${fmt(x.r159995_median,'%')} (${x.r159995_n})</td>
+        <td class="${cls(x.excess_512480)}">${fmt(x.excess_512480,'点')}</td>
+        <td class="${cls(x.excess_159995)}">${fmt(x.excess_159995,'点')}</td>
+        <td class="${cls(x.excess_eq_mean)}">${fmt(x.excess_eq_mean,'点')} (${x.excess_eq_mean_n})</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <h3>3.2 两只半导体 ETF 独立按相同主条件运行（不累加基金次数）</h3>
+    <div class="bar">
+      <button class="${indPeriod==='common'?'on':''}" onclick="indPeriod='common';renderIndustry()">共同区间 (${D.meta.fixed_start}~${D.meta.fixed_end})</button>
+      <button class="${indPeriod==='early'?'on':''}" onclick="indPeriod='early';renderIndustry()">早期区间 (${D.meta.early_start}~${D.meta.early_end})</button>
+    </div>
+    <p class="note">同日触发重合统计（主视图合格触发日）：扩份同日重合 ${pr.overlap_stats.expanded.both_days} 天（去重后 ${pr.overlap_stats.expanded.union_days} 天）；未扩份同日重合 ${pr.overlap_stats.not_expanded.both_days} 天（去重后 ${pr.overlap_stats.not_expanded.union_days} 天）。早期结果窗口严格截止于 ${D.meta.early_end}，不代表 588170 真实历史。</p>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>基金 / 分组</th><th>触发</th><th>占用</th><th>缺数/异常</th><th>尾未满</th><th>有效</th><th>上涨(比例)</th><th>收益中位</th><th>组间差(扩-未)</th><th>超额沪深300(n)</th></tr></thead>
+      <tbody>${['512480','159995'].map(code => {
+        const f = pr.funds[code];
+        return [['扩份组',f.expanded,f.median_spread_pct],['未扩份组',f.not_expanded,null]].map(([g,s,sp]) => `<tr>
+          <td>${code} · ${g} ${s.small_sample?'<span class="badge low">&lt;20</span>':''}</td>
+          <td>${s.triggered}</td><td>${s.occupied}</td><td>${s.invalid_or_jump}</td><td>${s.tail_incomplete}</td>
+          <td>${s.valid}</td>
+          <td>${s.valid?`${s.up}/${s.valid} (${s.up_rate}%)`:'—'}</td>
+          <td class="${cls(s.median_ret)}">${fmt(s.median_ret,'%')}</td>
+          <td class="${cls(sp)}">${sp==null?'':fmt(sp,'点')}</td>
+          <td class="${cls(s.excess_hs300)}">${fmt(s.excess_hs300,'点')} (${s.excess_hs300_n})</td>
+        </tr>`).join('');
+      }).join('')}</tbody>
+    </table></div>`;
+}
+
+function renderDD() {
+  const dd = D.drawdown;
+  const rowsNested = ['>=5%','>=10%','>=15%'].map(k => ['嵌套 ' + k, dd.nested[k]]);
+  const rowsMut = ['[5%,10%)','[10%,15%)','>=15%'].map(k => ['互斥 ' + k, dd.exclusive[k]]);
+  document.getElementById('dd-card').innerHTML = `
+    <h2>四、深度回撤敏感性（588170 价跌扩份日，不额外要求大盘上涨）</h2>
+    <p class="note">以含 T 日在内的连续 20 个有效收盘价计算距高点回撤，缺价或单日绝对跳变 >21% 排除。嵌套组不可相加。</p>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>回撤分组</th><th>触发</th><th>有效</th><th>上涨(比例)</th><th>5日收益中位</th><th>回撤中位/最差</th><th>超额沪深300(n)</th></tr></thead>
+      <tbody>${[...rowsNested, ...rowsMut].map(([name,s]) => `<tr>
+        <td>${esc(name)} ${s.small_sample?'<span class="badge low">样本&lt;20</span>':''}</td>
+        <td>${s.triggered}</td><td>${s.valid}</td>
+        <td>${s.valid?`${s.up}/${s.valid} (${s.up_rate}%)`:'—'}</td>
+        <td class="${cls(s.median_ret)}">${fmt(s.median_ret,'%')}</td>
+        <td>${fmt(s.mdd_median,'%')} / ${fmt(s.mdd_worst,'%')}</td>
+        <td class="${cls(s.excess_hs300)}">${fmt(s.excess_hs300,'点')} (${s.excess_hs300_n})</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <h3>原 ≥10% 有效事件（${dd.nested['>=10%'].valid} 次）按季度分布与逐季剔除检验</h3>
+    <p class="note">此处只要求价跌扩份，不要求大盘上涨。按触发年份计算的 5 日收益中位数为 ${dd.by_year.map(y => y.year + ' 年 ' + fmt(y.median_ret,'%') + '（' + y.count + ' 次）').join('、')}。逐季剔除保留其余已入选事件，不重新选样。</p>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>季度</th><th>事件数</th><th>上涨数</th><th>该季中位</th><th>剔除该季后剩余数</th><th>剔除该季后中位</th><th>符号是否保持</th></tr></thead>
+      <tbody>${dd.quarters.map(q => `<tr>
+        <td>${q.quarter}</td><td>${q.count}</td><td>${q.up}</td>
+        <td class="${cls(q.median_ret)}">${fmt(q.median_ret,'%')}</td>
+        <td>${q.loqo_remaining}</td>
+        <td class="${cls(q.loqo_median_ret)}">${fmt(q.loqo_median_ret,'%')}</td>
+        <td>${q.sign_kept ? '保持' : '改变'}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>`;
+}
+
+function renderEvents() {
+  const poolMap = {
+    main_expanded: D.main.modes.primary.expanded_records,
+    main_not_expanded: D.main.modes.primary.not_expanded_records,
+    dd10: D.drawdown.dd10_records
+  };
+  const all = poolMap[evScope] || [];
+  const list = all.filter(r => {
+    if (evStatus === 'included') return r.included;
+    if (evStatus === 'excluded') return !r.included;
+    if (evStatus === 'neg') return r.included && r.ret < 0;
+    return true;
+  });
+  document.getElementById('events-card').innerHTML = `
+    <h2>五、事件明细与反例核查</h2>
+    <div class="bar">
+      <button class="${evScope==='main_expanded'?'on':''}" onclick="evScope='main_expanded';renderEvents()">588170 主视图·扩份</button>
+      <button class="${evScope==='main_not_expanded'?'on':''}" onclick="evScope='main_not_expanded';renderEvents()">588170 主视图·未扩份</button>
+      <button class="${evScope==='dd10'?'on':''}" onclick="evScope='dd10';renderEvents()">588170 回撤≥10%</button>
+    </div>
+    <div class="bar">
+      <button class="${evStatus==='all'?'on':''}" onclick="evStatus='all';renderEvents()">全部 (${all.length})</button>
+      <button class="${evStatus==='included'?'on':''}" onclick="evStatus='included';renderEvents()">仅入选</button>
+      <button class="${evStatus==='excluded'?'on':''}" onclick="evStatus='excluded';renderEvents()">仅排除/占用</button>
+      <button class="${evStatus==='neg'?'on':''}" onclick="evStatus='neg';renderEvents()">仅下跌反例</button>
+    </div>
+    <details open><summary>展开/收起明细（当前显示 ${list.length} 条）</summary>
+      ${list.map(r => `<div class="ev">
+        <div class="ev-top">
+          <span>${r.day} · 价 ${fmt(r.etf_chg,'%')} · 份 ${fmt(r.share_chg,'%')} (${esc(r.share_sub || '')}) · 300 ${fmt(r.hs300_chg,'%')}</span>
+          <span class="${cls(r.ret)}">${r.included ? '5日 ' + fmt(r.ret,'%') : esc(r.status)}</span>
+        </div>
+        <div class="ev-sub">
+          窗口 ${r.start||'待补'}→${r.end||'待补'} ｜ 回撤 ${fmt(r.mdd,'%')} ｜ 超300 ${fmt(r.ex_hs300,'点')} ｜ 20日回撤 ${fmt(r.dd20,'%')}<br>
+          状态：${esc(r.reason)}${r.blocked_by_day ? `（占用源 ${r.blocked_by_day}）` : ''}
+        </div>
+      </div>`).join('')}
+    </details>`;
+}
+
+renderHero();
+renderMain();
+renderMatch();
+renderIndustry();
+renderDD();
+renderEvents();
+</script>
+</body>
+</html>
