@@ -5,7 +5,7 @@ import math
 from statistics import median
 import tomllib
 
-from etf_monitor.calendar import official_days
+from etf_monitor.calendar import archive_session
 from etf_monitor.market import Sina, requests
 from tools.index_case import SYMBOLS, TIMES
 from tools.guanchao import ROOT
@@ -19,11 +19,11 @@ def fetch(symbol):
     return response.json()["result"]["data"]
 
 
-def sessions(rows, key):
+def sessions(rows, key, end_day=None):
     out = {}
     for row in rows:
         day, time = row["day"].split()
-        if time not in CLOCK:
+        if (end_day and day > end_day) or time not in CLOCK:
             continue
         points = out.setdefault(day, {})
         value = float(row[key])
@@ -35,14 +35,13 @@ def sessions(rows, key):
 
 def analyze(series, amounts, cfg):
     result = {}
-    holidays = official_days()
     for day in sorted(series):
         d = date.fromisoformat(day)
+        if archive_session(d) != d:
+            continue
         history = []
         for _ in range(cfg["history_days"]):
-            d -= timedelta(days=1)
-            while d.weekday() > 4 or d in holidays[d.year]:
-                d -= timedelta(days=1)
+            d = archive_session(d - timedelta(days=1))
             history.append(str(d))
         if history[0] not in series or day not in amounts:
             continue
@@ -64,19 +63,21 @@ def analyze(series, amounts, cfg):
     return result
 
 
-def refresh():
+def refresh(end_day=None):
     cfg = tomllib.loads((ROOT / 'monitor.toml').read_text(encoding='utf8'))
     data = {}
     for name, symbol in SYMBOLS.items():
-        index = sessions(fetch(symbol), 'close')
+        index = sessions(fetch(symbol), 'close', end_day)
         codes = cfg['groups'][name]
-        funds = [sessions(fetch(('sz' if c.startswith('1') else 'sh') + c), 'amount') for c in codes]
+        funds = [sessions(fetch(('sz' if c.startswith('1') else 'sh') + c), 'amount', end_day) for c in codes]
         amounts = {d: list(map(sum, zip(*(f[d] for f in funds)))) for d in set.intersection(*map(set, funds))}
         data[name] = analyze(index, amounts, cfg['market'])
         print(symbol, len(data[name]), max(data[name], default=None))
     days = sorted(set.intersection(*map(set, data.values())), reverse=True)
     if not days:
         raise ValueError("No complete sessions")
+    if end_day and days[0] != end_day:
+        raise ValueError(f"盘中复盘最新 {days[0]}，目标 {end_day}，保留原页面")
     payload = dict(days=days, series=data, times=[t[:5] for t in CLOCK], threshold=cfg['market']['threshold'])
     from tools.paths import write_dist
     template = ROOT / 'tools/guanchao_daily.html'

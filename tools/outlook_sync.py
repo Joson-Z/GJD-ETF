@@ -1,6 +1,7 @@
 """Deliver just the dashboard's public aggregates to the existing QQ monitor."""
 import hashlib
 import json
+import math
 import shlex
 
 PROJECT = '/home/ubuntu/gjd-etf'
@@ -26,15 +27,38 @@ with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as temp:
     temp.flush()
     os.fsync(temp.fileno())
 os.replace(temp.name,path)
+fd=os.open(path.parent,os.O_RDONLY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
 if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
     raise ValueError("install mismatch")
 print('updated',obj['day'],digest[:12])
 """
 
 
+def validate_breadth(broad):
+    groups = broad.get('groups')
+    if not isinstance(groups,list) or len(groups)!=4:
+        raise ValueError('expected four breadth groups')
+    base = broad.get('baseline')
+    for row in groups+[base]:
+        if not isinstance(row,list) or len(row)!=3:
+            raise ValueError('invalid breadth row')
+        n,w,m = row
+        if (type(n) is not int or type(w) is not int or not 0<=w<=n
+                or (n==0 and m is not None)
+                or (n>0 and (type(m) not in (float,int) or not math.isfinite(m)))):
+            raise ValueError('invalid breadth counts or median')
+    if not base[0] or any(sum(r[i] for r in groups)!=base[i] for i in (0,1)):
+        raise ValueError('breadth totals disagree')
+
+
 def payload(html):
     bundle=json.JSONDecoder().raw_decode(html.split('const B=',1)[1])[0]
     obj=bundle['outlook']
+    validate_breadth(obj['broad'])
     if (set(obj)!={'version','start','day','focus','policy','broad'} or obj['version']!=1
             or obj['day']!=bundle['days'][-1] or obj['focus']['code']!='588170'
             or any(v['flow_1'][-1] is None for v in bundle['series'].values())):

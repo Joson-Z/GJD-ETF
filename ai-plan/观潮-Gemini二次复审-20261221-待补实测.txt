@@ -1,0 +1,1390 @@
+观潮云端自动更新 · 第二轮独立复审材料（待补首次定时实测）
+证据截止 2026-12-21 10:32 北京时间。请先审阅实现和故障测试，勿将手动试跑等同于定时触发，勿推断用户已在手机收到消息。
+
+请 Gemini 以独立评审人身份，逐条判定第一轮关键问题为已关闭、部分关闭或证据不足，列出文件、函数、可复现触发条件、后果和最小补救措施。分别判断“能否继续短期观察运行”和“能否长期无人值守”。请尤其审查故障发生后残存状态、恢复前后日期、数据截止日、研究完整性及可见告警。只审阅材料，不连接服务，不执行操作。
+
+一、本轮范围及证据口径
+原本机任务已取消。保留一组云端 systemd 服务和定时器。每天 08:30 补采、20:30 更新，时区 Asia/Shanghai。五个 QQ 发送时点未变。未新增提醒。未修改监控容器内的 QQ 发信代码。本文中的“快照”仅为报表使用的公开统计，不是向用户发送 QQ。
+以首轮送审时的工作区为起点，附录 B 含 9 个文件的本轮全部差异。两份当时未跟踪的工作程序用发布前云端原件对比；上一版采集测试由本会话创建记录还原；其他既有文件对照本地基线，新测试按新增列出。包含本轮测试，不含前一轮已部署的 QQ 文案差异。部署标识替换、换行统一，非可直接应用的生产补丁。未附数据库、私有日志、账号凭据或个人资料。
+
+二、修复与边界
+1. 捕获同一目标交易日。复盘过滤目标日期后的数据，日线与份额共用截止日。保留全部标的和样本净值校验，批量采集后自动按目标日再请求缺失日线与份额。不会以零或上一交易日数值补空。前日已有完整行不等于当次重采成功，网络偶发超时应查看日志。
+2. 日历未覆盖时明确停止采集并保留旧版，不以工作日推断开市。距最后已知日期 30 天内写入运行日志预警。未填入未经证实的 2027 假期。跨年模拟仅作分支测试。正式休市数据仍待沪深交易所公告确认后更新采集与监控两端。此代码防止误报和 KeyError，不能替代正式休市表。
+3. 先用临时文件、fsync 和替换写入 pending，保存候选目录、调度时段、日期、页面与快照摘要。先发布页面并核实，再同步快照，确认后切换 current，最后清除 pending。不同资源不是一个事务，故障期间仍可能短暂不一致。同一时段可重放已验证的候选，过时、旧格式、内容不符的记录被隔离并重新采集。旧记录不直接删除。目录同步不等于已完成真实断电演练。
+4. 锁内清理由本任务标记的容器。旧固定名仅当镜像和专用挂载路径也匹配才清理。新任务使用唯一名称、固定本地镜像 ID、25 分钟采集超时。脚本保留宿主 Docker 与 sudo 权限，未据此声称完成最小权限审计。
+5. 不继承 10 个动态页及主页面，要求重新生成。15 个详情页均与独立文件核对。对历史、复盘、时间线、特征、走势、规则研究六页明确核对日期。其他页按生成或专题归档属性核验，不把政策发布日期和固定研究样本截止日强制改成当日。宽基统计检查四组数量、胜次、有限中位数及与总体计数一致性。
+6. 仪表盘通过同源受保护的状态文件提示失败、状态过期或新数据待刷新，不自动发送消息。状态文件只含状态、时间和数据日期。网站离线时无法保证即时提示。运行日志与内部状态文件供排查。首轮提出的历史参照文案截止日和跳价原因细分不在本轮前三项与日历防线的范围内。
+
+三、已取得的证据
+本地全量 100 项通过，研究回放验证通过。四个中断点分别在 pending 落盘后、页面替换后、快照写入后、current 切换后模拟中断再恢复。外部发布、容器调用在单测内替换；真实容器残留未在生产环境故意制造。15:00、15:59、08:30 和上一交易日 20:30 的测试使用合成 48 根行情，实际生成盘中复盘，历史更新调用用模拟对象核对目标参数。测试套件有数据库连接 ResourceWarning，未当作测试失败。Edge 离线模拟正常和阻断响应，360、412、1024 像素共六组通过。
+云端首次隔离布置出现临时目录 calendar.py 遮蔽标准库，已将宿主脚本与采集包分开。第二次隔离采集重新构建，未向生产发信。Linux 断网容器通过 19 个相关测试。另用临时目录实际替换文件和切换符号链接，模拟快照同步失败后恢复。以下为命令输出节选，非 systemd 首次自动运行日志。
+
+2026-12-21T10:26:07+08:00
+mode previous target 2026-12-18
+交易日历仅覆盖至 2026-12-31，请核对下一年度交易所公告
+coverage 2026-12-18 daily 57 units 54 nav 10
+dry 2026-12-18 5796508 8de050c200eb
+committed 2026-12-18
+2026-12-21T10:29:45+08:00
+Ran 19 tests in 0.539s
+OK
+real filesystem recovery ok
+
+生产手工切换记录 2026-12-21 10:32:05。页面、统计均为 12 月 18 日，同内容快照未重写。无待发布记录，7 个部署文件的 SHA-256 均与本地一致，监控容器 running，重启计数 0。状态接口和页面的匿名请求为 401。本轮未重新读取登录口令，认证后 200 仅在上一轮验过。
+page 2026-12-18 ab48bc5a9e06169ecb63fa688d2d61cd3a19b904f3df5478797a3711e69f705e
+snapshot current 2026-12-18 8de050c200eb
+status anonymous 401
+
+四、必须在未来补齐的证据
+□ 12 月 21 日 20:30 首次自动执行。补 systemd 触发、耗时、重试和退出状态原文，抽取 mode、coverage、page、snapshot 行。比对 pending、current、线上页面、快照、状态文件与残留容器，区别人工和自动运行。若失败先核对各版本日期和摘要，不盲删 pending。
+□ 12 月 22 日 08:30 核对幂等补采、数据日期、快照到达时间和状态。
+□ 12 月 22 日 09:00 对照报表生成、平台受理记录条数、手机实收条数与文案日期。手机端需用户确认。不得用平台 accepted 代替实收，不重发或补发测试消息。
+未完成以上证据前，暂不宣布无人值守验收通过。
+
+附录 A · 本地测试节选（同一次完整套件）
+test_modes_and_failure (test_cloud_collect.CloudCollectTests.test_modes_and_failure) ... 交易日历仅覆盖至 2026-12-31，
+请核对下一年度交易所公告
+ok
+test_retry_transient_errors_only (test_cloud_collect.CloudCollectTests.test_retry_transient_errors_only) ... ok
+ok
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+ok
+test_empty_and_invalid_groups (test_refresh.IntegrityTests.test_empty_and_invalid_groups) ... ok
+test_previous_after_close_and_evening_agree (test_refresh.IntegrityTests.test_previous_after_close_and_evening_agree) .
+.. 交易日历仅覆盖至 2026-12-31，请核对下一年度交易所公告
+ok
+test_previous_excludes_full_close (test_refresh.IntegrityTests.test_previous_excludes_full_close) ... ok
+test_single_day_repair_keeps_other_rows (test_refresh.IntegrityTests.test_single_day_repair_keeps_other_rows) ... ok
+test_stale_details_even_if_matching_disk (test_refresh.IntegrityTests.test_stale_details_even_if_matching_disk) ... ok
+test_year_boundary (test_refresh.IntegrityTests.test_year_boundary) ... ok
+test_after_current (test_refresh.RecoveryTests.test_after_current) ... ok
+test_after_page (test_refresh.RecoveryTests.test_after_page) ... ok
+test_after_pending (test_refresh.RecoveryTests.test_after_pending) ... ok
+test_after_snapshot (test_refresh.RecoveryTests.test_after_snapshot) ... ok
+test_failed_collection_visible (test_refresh.RecoveryTests.test_failed_collection_visible) ... ok
+test_legacy_name_requires_matching_private_mount (test_refresh.RecoveryTests.test_legacy_name_requires_matching_private
+_mount) ... ok
+test_newer_packet_never_replayed (test_refresh.RecoveryTests.test_newer_packet_never_replayed) ... ok
+test_newer_page_never_replayed (test_refresh.RecoveryTests.test_newer_page_never_replayed) ... ok
+test_next_period_collects_without_replay (test_refresh.RecoveryTests.test_next_period_collects_without_replay) ... ok
+test_old_pending_does_not_block_collect (test_refresh.RecoveryTests.test_old_pending_does_not_block_collect) ... ok
+test_only_owned_container_is_cleaned (test_refresh.RecoveryTests.test_only_owned_container_is_cleaned) ... ok
+Ran 100 tests in 4.427s
+OK
+verified 5610e3a0b5b617d408354bfaf6aae642ea89f724bea2bb39414bd0d61e75820f 141127 13
+
+附录 B · 本轮全部代码差异（统一格式，部署标识已脱敏）
+
+--- a/deploy/refresh.py
++++ b/deploy/refresh.py
+@@ -1,14 +1,15 @@
+ """Cloud worker. Keep monitor access outside the network-facing collector."""
+ from datetime import datetime
+-import fcntl
+ import hashlib
+ import json
+ import os
+ from pathlib import Path
++import re
+ import shutil
+ import subprocess
+ import tempfile
++from uuid import uuid4
+ from zoneinfo import ZoneInfo
+ 
+ if __package__:
+     from tools.outlook_sync import INSTALL, payload
+@@ -18,8 +19,11 @@
+ ROOT = Path(__file__).resolve().parent
+ SITE = Path('/srv/example-site')
+ URL = 'https://example.invalid/guanchao/'
+ TZ = ZoneInfo('Asia/Shanghai')
++DYNAMIC = {'history','daily','trends','study','features','timeline','policy','wording','research','splits'}
++ARCHIVE = {'case','matched','r003','review','close'}
++LABEL = 'org.guanchao.job=refresh'
+ HEAD = ('<link rel="manifest" href="app.webmanifest" crossorigin="use-credentials">'
+         '<link rel="icon" href="icon.svg"><meta name="apple-mobile-web-app-capable" content="yes"><title>')
+ 
+ 
+@@ -29,8 +33,28 @@
+ 
+ def anonymous():
+     if run('curl','-sS','--max-time','20','-o','/dev/null','-w','%{http_code}',URL) != b'401':
+         raise RuntimeError('anonymous access check failed')
++
++
++def validate_pages(bundle, folder):
++    day = bundle['days'][-1]
++    if datetime.strptime(day,'%Y-%m-%d').date().isoformat()!=day:
++        raise ValueError('invalid dashboard day')
++    pages = bundle['pages']
++    if set(pages) != DYNAMIC | ARCHIVE:
++        raise ValueError('unexpected detail pages')
++    for key,html in pages.items():
++        name = 'guanchao.html' if key=='case' else f'guanchao-{key}.html'
++        if not html.strip() or (folder/'dist'/name).read_text('utf-8-sig')!=html:
++            raise ValueError(f'detail mismatch: {key}')
++        if key in {'daily','trends','study','features','timeline'}:
++            match = re.search(r'"days"\s*:\s*(?=\[)',html)
++            dates = json.JSONDecoder().raw_decode(html,match.end())[0] if match else []
++            if not dates or dates[0 if key=='daily' else -1] != day:
++                raise ValueError(f'stale detail: {key}')
++        if key=='history' and f' 至 {day}</h1>' not in html:
++            raise ValueError('stale detail: history')
+ 
+ 
+ def validate(folder):
+     html = (folder/'dist/guanchao-app.html').read_text('utf8')
+@@ -39,8 +63,9 @@
+     if (bundle['daily'] != bundle['days'][-1] or len(bundle['pages']) != 15
+             or set(bundle['pages']) != set(bundle['titles']) or '@BUNDLE' in html
+             or '<title>' not in html or len(html)<100000):
+         raise ValueError('incomplete dashboard')
++    validate_pages(bundle,folder)
+     return bundle['daily'],html.replace('<title>',HEAD,1).encode(),packet
+ 
+ 
+ def install(source):
+@@ -48,17 +73,16 @@
+     run('sudo','-n','install','-m','644',source,tmp)
+     run('sudo','-n','mv','-T',tmp,SITE/'index.html')
+ 
+ 
+-def publish(folder):
+-    day,page,packet = validate(folder)
++def publish(version):
++    day,page,packet = version
+     prior = ROOT/'previous.html'
+     current = SITE/'index.html'
+     anonymous()
+     old = current.read_bytes()
+-    old_day = json.JSONDecoder().raw_decode(old.decode().split('const B=',1)[1])[0]['days'][-1]
+-    if day < old_day:
+-        raise ValueError('refusing older page')
++    if day < max(page_day(old),snapshot_day()):
++        raise ValueError('refusing older release')
+     if old != page:
+         prior.write_bytes(old)
+         staged = ROOT/'candidate.html'
+         staged.write_bytes(page)
+@@ -77,44 +101,168 @@
+         raise RuntimeError('snapshot verification failed')
+     print('snapshot',result.decode())
+ 
+ 
+-def refresh():
+-    now = datetime.now(TZ)
++def page_day(raw):
++    return json.JSONDecoder().raw_decode(raw.decode().split('const B=',1)[1])[0]['days'][-1]
++
++
++def snapshot_day():
++    code = ("import os,json,pathlib; from etf_monitor.outlook import FILE; "
++            "p=pathlib.Path(os.environ['MONITOR_DB']).with_name(FILE); "
++            "print(json.loads(p.read_bytes())['day'] if p.exists() else '')")
++    return run('docker','exec','monitor-container','python','-B','-c',code).decode()
++
++
++def sync_dir(path):
++    if os.name=='posix':
++        fd = os.open(path,os.O_RDONLY)
++        try:
++            os.fsync(fd)
++        finally:
++            os.close(fd)
++
++
++def record(name, fields):
++    with tempfile.NamedTemporaryFile(dir=ROOT,delete=False) as f:
++        f.write(json.dumps(fields,sort_keys=True).encode())
++        f.flush()
++        os.fsync(f.fileno())
++    os.replace(f.name,ROOT/name)
++    sync_dir(ROOT)
++
++
++def switch(target):
++    link = ROOT/('next-'+uuid4().hex)
++    link.symlink_to(target.name, target_is_directory=True)
++    link.replace(ROOT/'current')
++    sync_dir(ROOT)
++
++
++def finish(target,version):
++    publish(version)
++    switch(target)
++    (ROOT/'pending').unlink()
++    sync_dir(ROOT)
++
++
++def period(now):
++    return now.strftime('%Y%m%d')+('previous' if now.hour<16 else 'update')
++
++
++def commit(target,version,slot):
++    day,page,packet = version
++    record('pending',dict(build=target.name,day=day,slot=slot,
++                          page=hashlib.sha256(page).hexdigest(),
++                          packet=hashlib.sha256(packet).hexdigest()))
++    finish(target,version)
++
++
++def recover(slot):
++    path = ROOT/'pending'
++    if not path.exists():
++        return False
++    try:
++        saved = json.loads(path.read_text())
++        if not isinstance(saved,dict) or not re.fullmatch(r'build-[0-9]{8}-[0-9]{6}',saved['build']):
++            raise ValueError('legacy pending')
++        target = ROOT/saved['build']
++        if target.is_symlink():
++            raise ValueError('unsafe build path')
++        version = validate(target)
++        day,page,packet = version
++        if (day!=saved['day'] or hashlib.sha256(page).hexdigest()!=saved['page']
++                or hashlib.sha256(packet).hexdigest()!=saved['packet']
++                or saved['slot']!=slot):
++            raise ValueError('changed build or expired period')
++    except (KeyError,IndexError,TypeError,ValueError,FileNotFoundError,AttributeError) as exc:
++        reason = type(exc).__name__
++    else:
++        if day>=max(page_day((SITE/'index.html').read_bytes()),snapshot_day()):
++            print('recover',target.name,day)
++            finish(target,version)
++            return True
++        reason = 'obsolete date'
++    print('WARNING pending quarantined',reason)
++    path.replace(ROOT/('rejected-'+uuid4().hex))
++    sync_dir(ROOT)
++    return False
++
++
++def clean_collectors():
++    # Only our labelled, abandoned jobs. The caller holds the single worker lock.
++    ids = set(run('docker','ps','-aq','--no-trunc','--filter','label='+LABEL).decode().split())
++    # Legacy jobs had no label. Require the old image, exact name and private mount.
++    legacy = run('docker','ps','-aq','--no-trunc','--filter','name=^/guanchao-collect$').decode().strip()
++    if legacy and re.fullmatch('[a-f0-9]{64}',legacy):
++        fmt = '{{.Name}} {{.Config.Image}} {{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}'
++        info = run('docker','inspect','--format',fmt,legacy).decode().strip()
++        prefix = '/guanchao-collect monitor-image:latest '+str(ROOT)+'/'
++        if info.startswith(prefix) and re.fullmatch(r'tmp[\w-]+/build:/work',info[len(prefix):]):
++            ids.add(legacy)
++        else:
++            print('WARNING unrecognized legacy container left untouched')
++    for cid in ids:
++        if not re.fullmatch('[a-f0-9]{64}',cid):
++            raise ValueError('invalid collector id')
++        subprocess.run(['docker','stop','--time','8',cid],check=False,timeout=20)
++        if run('docker','ps','-aq','--no-trunc','--filter','id='+cid):
++            run('docker','rm',cid)
++
++
++def refresh(now):
+     mode = 'previous' if now.hour<16 else 'update'
+     source = (ROOT/'current').resolve(strict=True)
++    image = (ROOT/'collector-image').read_text().strip()
++    if not re.fullmatch('sha256:[0-9a-f]{64}',image):
++        raise ValueError('invalid collector image')
+     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+         candidate = Path(temp)/'build'
+-        shutil.copytree(source,candidate)
+-        subprocess.run(['docker','run','--rm','--name','guanchao-collect','--memory=800m','--cpus=1',
++        # Never carry forward a generated page when its builder failed to run.
++        skip = {'guanchao-'+key+'.html' for key in DYNAMIC | {'app'}}
++        shutil.copytree(source,candidate,ignore=lambda path,names: skip if Path(path)==source/'dist' else set())
++        subprocess.run(['docker','run','--rm','--name','guanchao-collect-'+uuid4().hex,
++                        '--label',LABEL,'--memory=800m','--cpus=1',
+                         '--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL',
+-                        '--security-opt','no-new-privileges','--entrypoint','sh',
+-                        '-v',f'{candidate}:/work','-w','/work','monitor-image:latest','-ec',
+-                        'python -m tools.cloud_collect '+mode],
+-                       check=True)
+-        day,_,_ = validate(candidate)
++                        '--security-opt','no-new-privileges','--entrypoint','python',
++                        '-v',f'{candidate}:/work','-w','/work',image,
++                        '-m','tools.cloud_collect',mode],check=True,timeout=1500)
++        version = validate(candidate)
+         target = ROOT/('build-'+now.strftime('%Y%m%d-%H%M%S'))
+         candidate.rename(target)
+-    link = ROOT/'next'
+-    if link.is_symlink():
+-        link.unlink()
+-    link.symlink_to(target.name)
+-    link.replace(ROOT/'current')
+-    (ROOT/'pending').write_text(now.strftime('%Y%m%d')+mode)
+-    publish(target)
+-    (ROOT/'pending').unlink()
++        sync_dir(ROOT)
++    commit(target,version,period(now))
+     for item in sorted(ROOT.glob('build-20??????-??????'))[:-4]:
+         if item.is_dir() and not item.is_symlink() and item != target:
+             shutil.rmtree(item)
+ 
+ 
++def status(state,**details):
++    now = datetime.now(TZ).isoformat()
++    record('status.json',dict(state=state,time=now,**details))
++    # No logs, identifiers or error details in the dashboard response.
++    record('public-status.json',dict(state=state,time=now,day=details.get('day')))
++    tmp = SITE/'.refresh-status.new'
++    run('sudo','-n','install','-m','644',ROOT/'public-status.json',tmp)
++    run('sudo','-n','mv','-T',tmp,SITE/'refresh-status.json')
++
++
++def execute():
++    now = datetime.now(TZ)
++    print('start',now.isoformat(),'period',period(now))
++    try:
++        clean_collectors()
++        if not recover(period(now)):
++            refresh(now)
++    except Exception as exc:
++        print('ERROR update blocked',type(exc).__name__,'pending',(ROOT/'pending').exists(),flush=True)
++        status('blocked',started=now.isoformat(),error=type(exc).__name__,
++               pending=(ROOT/'pending').exists())
++        raise
++    status('ok',started=now.isoformat(),day=page_day((SITE/'index.html').read_bytes()))
++
++
+ if __name__ == '__main__':
++    import fcntl
+     with (ROOT/'lock').open('a') as lock:
+         fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+-        if (ROOT/'pending').exists():
+-            pending = (ROOT/'pending').read_text()
+-            publish(ROOT/'current')
+-            (ROOT/'pending').unlink()
+-            now = datetime.now(TZ)
+-            if pending == now.strftime('%Y%m%d')+('previous' if now.hour<16 else 'update'):
+-                raise SystemExit(0)
+-        refresh()
++        execute()
+
+--- a/tools/cloud_collect.py
++++ b/tools/cloud_collect.py
+@@ -1,12 +1,15 @@
+ """Cloud-only retries for public sources, without changing research inputs."""
+ import sys
+ import time
++from datetime import timedelta
+ from unittest.mock import patch
+ 
+ import requests
+ 
+ from tools import guanchao_daily, history
++from etf_monitor.core import local_now
++from etf_monitor.calendar import archive_session
+ 
+ 
+ def retry(fetch):
+     def attempt(*args, **kwargs):
+@@ -20,16 +23,21 @@
+                 time.sleep(delay)
+     return attempt
+ 
+ 
+-def collect(mode):
++def collect(mode, now=None):
+     if mode not in ('previous', 'update'):
+         raise ValueError(mode)
++    now = now or local_now()
++    previous = mode == 'previous'
++    cutoff = now.date() - timedelta(days=int(previous or now.hour < 16))
++    target = str(archive_session(cutoff, warn=True))
++    print('mode',mode,'target',target,flush=True)
+     with patch.object(guanchao_daily, 'fetch', retry(guanchao_daily.fetch)):
+-        guanchao_daily.refresh()
++        guanchao_daily.refresh(end_day=target)
+     with patch.object(history, 'request', retry(history.request)), patch.object(
+             requests, 'get', retry(requests.get)):
+-        history.update(previous=mode == 'previous')
++        history.update(previous=previous, end_day=target)
+ 
+ 
+ if __name__ == '__main__':
+     collect(sys.argv[1])
+
+--- a/tools/guanchao_daily.py
++++ b/tools/guanchao_daily.py
+@@ -4,9 +4,9 @@
+ import math
+ from statistics import median
+ import tomllib
+ 
+-from etf_monitor.calendar import official_days
++from etf_monitor.calendar import archive_session
+ from etf_monitor.market import Sina, requests
+ from tools.index_case import SYMBOLS, TIMES
+ from tools.guanchao import ROOT
+ 
+@@ -18,13 +18,13 @@
+     response.raise_for_status()
+     return response.json()["result"]["data"]
+ 
+ 
+-def sessions(rows, key):
++def sessions(rows, key, end_day=None):
+     out = {}
+     for row in rows:
+         day, time = row["day"].split()
+-        if time not in CLOCK:
++        if (end_day and day > end_day) or time not in CLOCK:
+             continue
+         points = out.setdefault(day, {})
+         value = float(row[key])
+         if time in points or not math.isfinite(value) or value < 0 or (key == "close" and not value):
+@@ -34,16 +34,15 @@
+ 
+ 
+ def analyze(series, amounts, cfg):
+     result = {}
+-    holidays = official_days()
+     for day in sorted(series):
+         d = date.fromisoformat(day)
++        if archive_session(d) != d:
++            continue
+         history = []
+         for _ in range(cfg["history_days"]):
+-            d -= timedelta(days=1)
+-            while d.weekday() > 4 or d in holidays[d.year]:
+-                d -= timedelta(days=1)
++            d = archive_session(d - timedelta(days=1))
+             history.append(str(d))
+         if history[0] not in series or day not in amounts:
+             continue
+         past = [amounts[h] for h in history if h in amounts]
+@@ -63,21 +62,23 @@
+             result[day] = dict(p=prices, e=events, n=len(past))
+     return result
+ 
+ 
+-def refresh():
++def refresh(end_day=None):
+     cfg = tomllib.loads((ROOT / 'monitor.toml').read_text(encoding='utf8'))
+     data = {}
+     for name, symbol in SYMBOLS.items():
+-        index = sessions(fetch(symbol), 'close')
++        index = sessions(fetch(symbol), 'close', end_day)
+         codes = cfg['groups'][name]
+-        funds = [sessions(fetch(('sz' if c.startswith('1') else 'sh') + c), 'amount') for c in codes]
++        funds = [sessions(fetch(('sz' if c.startswith('1') else 'sh') + c), 'amount', end_day) for c in codes]
+         amounts = {d: list(map(sum, zip(*(f[d] for f in funds)))) for d in set.intersection(*map(set, funds))}
+         data[name] = analyze(index, amounts, cfg['market'])
+         print(symbol, len(data[name]), max(data[name], default=None))
+     days = sorted(set.intersection(*map(set, data.values())), reverse=True)
+     if not days:
+         raise ValueError("No complete sessions")
++    if end_day and days[0] != end_day:
++        raise ValueError(f"盘中复盘最新 {days[0]}，目标 {end_day}，保留原页面")
+     payload = dict(days=days, series=data, times=[t[:5] for t in CLOCK], threshold=cfg['market']['threshold'])
+     from tools.paths import write_dist
+     template = ROOT / 'tools/guanchao_daily.html'
+     write_dist('guanchao-daily.html', template.read_text(encoding='utf-8-sig').replace('@DATA', json.dumps(payload, allow_nan=False)))
+
+--- a/etf_monitor/calendar.py
++++ b/etf_monitor/calendar.py
+@@ -27,8 +27,21 @@
+             end = date.fromisoformat(f"{year}-{last or first}")
+             closed.update(start + ONE_DAY * offset for offset in range((end - start).days + 1))
+         years[year] = closed
+     return years
++
++
++def archive_session(day: date, *, warn=False) -> date:
++    """Return the last confirmed session on or before day. Never guess a holiday."""
++    closed = official_days()
++    limit = date(max(closed), 12, 31)
++    if warn and day >= limit - timedelta(days=30):
++        LOG.warning("交易日历仅覆盖至 %s，请核对下一年度交易所公告", limit)
++    while day.year in closed:
++        if day.weekday() < 5 and day not in closed[day.year]:
++            return day
++        day -= ONE_DAY
++    raise CalendarUnavailable(f"交易日历未覆盖 {day.year}，保留上次完整版本")
+ 
+ 
+ class TradingCalendar:
+     def __init__(self, db, settings: Settings):
+
+--- a/tools/history.py
++++ b/tools/history.py
+@@ -170,16 +170,10 @@
+ 
+ 
+ def check_latest(db, end):
+     """Avoid reporting success when all daily requests returned stale data."""
+-    from etf_monitor.calendar import official_days
+-    closed = official_days()
+-    day = date.fromisoformat(end)
+-    while day.year in closed and (day.weekday() >= 5 or day in closed[day.year]):
+-        day -= timedelta(days=1)
+-    if day.year not in closed:
+-        raise RuntimeError(f"交易日历未覆盖 {day.year}，请核对日期")
+-    latest = str(day)
++    from etf_monitor.calendar import archive_session
++    latest = str(archive_session(date.fromisoformat(end)))
+     quotes = {r[0] for r in db.execute("select symbol from daily where day=?", (latest,))}
+     shares = {r[0] for r in db.execute("select code from units where day=?", (latest,))}
+     missing = set(SYMBOLS.values()) - quotes
+     funds = tomllib.loads((ROOT/'monitor.toml').read_text('utf8'))['groups']
+@@ -189,22 +183,46 @@
+         raise RuntimeError(f"{latest} 指数缺失 {sorted(missing)}，宽基份额缺失 {sorted(missing_units)}")
+     return latest
+ 
+ 
+-def update(previous=False):
++def repair_session(db, day):
++    """Retry only missing rows of a known session after a partial batch response."""
++    symbols = set(SYMBOLS.values()) | {('sh' if c.startswith('5') else 'sz')+c for c in codes}
++    missing = symbols - {s for s, in db.execute('select symbol from daily where day=? and close>0',(day,))}
++    for symbol in sorted(missing):
++        rows = [row for row in safe((daily,symbol)) if row[:2] == (symbol,day)]
++        with db:
++            db.executemany('INSERT OR REPLACE INTO daily VALUES(?,?,?,?,?,?,?)',rows)
++    absent = codes - {c for c, in db.execute('select code from units where day=?',(day,))}
++    if missing or absent:
++        print('单日补采',day,'行情',sorted(missing),'份额',sorted(absent),flush=True)
++    for market, job in [('5',(sh,day)), ('1',(sz,(day,day)))]:
++        wanted = {c for c in absent if c.startswith(market)}
++        if wanted:
++            rows = [row for row in safe(job) if row[0] in wanted and row[1] == day]
++            with db:
++                db.executemany('INSERT OR IGNORE INTO units VALUES(?,?,?)',rows)
++
++
++def update(previous=False, end_day=None):
+     global START, END, INCREMENTAL
+     from etf_monitor.core import local_now
+     from tools.trends import build
+     now = local_now()
+-    END = str(now.date() if now.hour>=16 and not previous else now.date()-timedelta(days=1))
++    cutoff = now.date() if now.hour>=16 and not previous else now.date()-timedelta(days=1)
++    if end_day and date.fromisoformat(end_day) > cutoff:
++        raise ValueError('采集目标超过可用日期')
++    END = end_day or str(cutoff)
+     db=sqlite3.connect(ROOT/'data/history.sqlite')
+     latest=db.execute("select max(day) from daily where symbol='sh000300'").fetchone()[0]
+     if latest > END:
+         raise RuntimeError("已有较新行情，请使用 update，避免混用日期")
+     START=str(date.fromisoformat(latest)-timedelta(days=7))
+     INCREMENTAL=(date.fromisoformat(END)-date.fromisoformat(START)).days<85
+     for mode in ('daily','sh','sz','policy'):
+         main(mode)
++    if end_day:
++        repair_session(db,end_day)
+     missing=db.execute("""select count(*) from daily d where day>=? and symbol not like 'sh0%'
+         and not exists(select 1 from units u where u.day=d.day and u.code=substr(d.symbol,3))""",(START,)).fetchone()[0]
+     print('through',db.execute("select max(day) from daily where symbol='sh000300'").fetchone()[0], 'missing shares',missing)
+     from tools.unit_nav import refresh
+@@ -214,8 +232,11 @@
+     absent=expected-{r[0] for r in db.execute("select symbol from daily where day=? and close>0",(day,))}
+     from tools.unit_nav import SAMPLES
+     missing_nav = {s['code'] for s in SAMPLES} - {r[0] for r in db.execute(
+         'SELECT code FROM unit_nav WHERE day=? AND nav>0',(day,))}
++    print('coverage',day,'daily',len(expected)+len(SYMBOLS)-len(absent),
++          'units',db.execute('select count(*) from units where day=?',(day,)).fetchone()[0],
++          'nav',len(SAMPLES)-len(missing_nav),flush=True)
+     db.close()
+     if absent or missing or missing_nav:
+         raise RuntimeError(f"{day} 日线缺失 {sorted(absent)}，份额缺失 {missing} 条，净值未到 {sorted(missing_nav)}，保留原页面")
+     import tools.history_report
+
+--- a/tools/outlook_sync.py
++++ b/tools/outlook_sync.py
+@@ -1,7 +1,8 @@
+ """Deliver just the dashboard's public aggregates to the existing QQ monitor."""
+ import hashlib
+ import json
++import math
+ import shlex
+ 
+ PROJECT = '/home/worker/project'
+ INSTALL = """
+@@ -25,17 +26,40 @@
+     temp.write(data)
+     temp.flush()
+     os.fsync(temp.fileno())
+ os.replace(temp.name,path)
++fd=os.open(path.parent,os.O_RDONLY)
++try:
++    os.fsync(fd)
++finally:
++    os.close(fd)
+ if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
+     raise ValueError("install mismatch")
+ print('updated',obj['day'],digest[:12])
+ """
+ 
+ 
++def validate_breadth(broad):
++    groups = broad.get('groups')
++    if not isinstance(groups,list) or len(groups)!=4:
++        raise ValueError('expected four breadth groups')
++    base = broad.get('baseline')
++    for row in groups+[base]:
++        if not isinstance(row,list) or len(row)!=3:
++            raise ValueError('invalid breadth row')
++        n,w,m = row
++        if (type(n) is not int or type(w) is not int or not 0<=w<=n
++                or (n==0 and m is not None)
++                or (n>0 and (type(m) not in (float,int) or not math.isfinite(m)))):
++            raise ValueError('invalid breadth counts or median')
++    if not base[0] or any(sum(r[i] for r in groups)!=base[i] for i in (0,1)):
++        raise ValueError('breadth totals disagree')
++
++
+ def payload(html):
+     bundle=json.JSONDecoder().raw_decode(html.split('const B=',1)[1])[0]
+     obj=bundle['outlook']
++    validate_breadth(obj['broad'])
+     if (set(obj)!={'version','start','day','focus','policy','broad'} or obj['version']!=1
+             or obj['day']!=bundle['days'][-1] or obj['focus']['code']!='588170'
+             or any(v['flow_1'][-1] is None for v in bundle['series'].values())):
+         raise ValueError('outlook snapshot incomplete')
+
+--- a/tools/app.html
++++ b/tools/app.html
+@@ -31,9 +31,9 @@
+ .pick{display:grid;gap:8px;margin:8px 0}.pick select{width:100%;min-width:0;border:1px solid #c7ddd8;color:#123d38;border-radius:10px;background:#f6faf9;padding:10px;font-size:16px}
+ .brief{border-left:4px solid #18826f}.brief .line{font-size:14px;flex-wrap:wrap}
+ @media(max-width:380px){.hero strong{font-size:26px}.hero{padding:14px}.hero footer small{font-size:10px}}
+ details{border-top:1px solid #e2eeea;margin-top:8px}summary{padding:12px 0;cursor:pointer;font-weight:600}details .row{grid-template-columns:42px 1fr 1fr;font-size:13px}#watch h3{margin-top:15px}</style>
+-<div id="shell"><header><div id="bar"></div></header><div id="view"><main></main></div><div id="detail" hidden></div><nav><div class="tabs"></div></nav></div>
++<div id="shell"><header><div id="bar"></div></header><div id="view"><div id="update-warning" role="status" hidden style="background:#fff0d6;color:#6d3900;padding:12px 16px;font-size:14px"></div><main></main></div><div id="detail" hidden></div><nav><div class="tabs"></div></nav></div>
+ <script>
+ const B=@BUNDLE;
+ const $=q=>document.querySelector(q), D=B.days.at(-1),names=Object.keys(B.series),tabs=['首页','政策','国家队','市场','研究'];
+ const paths=['M3 10L12 3L21 10V21H15V14H9V21H3Z','M5 3H16L20 7V21H5ZM9 10H16M9 14H16M9 18H13','M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6ZM8 12L11 15L16 9','M3 3V21H22M6 16L11 10L15 13L21 5','M4 4H17V10M4 4V20H11M8 8H13M8 12H10M19 18L22 21M20 15A4 4 0 1 1 12 15A4 4 0 1 1 20 15'];
+@@ -223,5 +223,22 @@
+  if(m&&Object.hasOwn(B.pages,m[1]||'case'))location.hash=tab+'/'+(m[1]||'case')+(m[2]?'/'+m[2]:'');
+ });
+ $('main').onclick=e=>{const b=e.target.closest('button[data-i]');if(b){selected=names[+b.dataset.i];$('main').innerHTML=renderTab()}};
+ window.onhashchange=route;route();
++async function checkUpdate(){
++ if(location.protocol!=='https:')return;
++ const box=document.getElementById('update-warning'),day=B.days.at(-1);
++ try{
++  const res=await fetch('./refresh-status.json',{cache:'no-store'});
++  if(!res.ok)throw Error();
++  const status=await res.json(),age=Date.now()-Date.parse(status.time);
++  if(!Number.isFinite(age)||age>15*3600000)throw Error();
++  box.textContent=status.state==='blocked'?'本轮更新未完成，页面数据截至 '+day+'。请等下一次核验。':
++    status.day!==day?'新数据已发布，请刷新页面。':'';
++ }catch{
++  box.textContent='暂时无法确认自动更新状态，页面数据截至 '+day+'。';
++ }
++ box.hidden=!box.textContent;
++}
++checkUpdate();
++document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkUpdate()});
+ </script></html>
+
+--- a/tests/test_cloud_collect.py
++++ b/tests/test_cloud_collect.py
+@@ -1,5 +1,6 @@
+ import unittest
++from datetime import datetime
+ from unittest.mock import Mock, patch
+ 
+ import requests
+ 
+@@ -21,12 +22,14 @@
+ 
+     @patch('tools.cloud_collect.history.update')
+     @patch('tools.cloud_collect.guanchao_daily.refresh')
+     def test_modes_and_failure(self, daily, update):
+-        cloud_collect.collect('previous')
+-        update.assert_called_once_with(previous=True)
+-        cloud_collect.collect('update')
+-        update.assert_called_with(previous=False)
++        now = datetime(2026,12,21,15,59)
++        cloud_collect.collect('previous',now)
++        daily.assert_called_once_with(end_day='2026-12-18')
++        update.assert_called_once_with(previous=True,end_day='2026-12-18')
++        cloud_collect.collect('update',now.replace(hour=20))
++        update.assert_called_with(previous=False,end_day='2026-12-21')
+         daily.side_effect = requests.Timeout()
+         with self.assertRaises(requests.Timeout):
+-            cloud_collect.collect('previous')
++            cloud_collect.collect('previous',now)
+         self.assertEqual(update.call_count,2)
+
+--- /dev/null
++++ b/tests/test_refresh.py
+@@ -0,0 +1,233 @@
++"""Offline crash injection for the release coordinator. No Docker or network required."""
++from contextlib import ExitStack
++from datetime import date, datetime, timedelta
++import hashlib
++import json
++from pathlib import Path
++import sqlite3
++from tempfile import TemporaryDirectory
++import unittest
++from unittest.mock import patch
++
++from deploy import refresh as worker
++from etf_monitor.calendar import archive_session, CalendarUnavailable, OFFICIAL
++from tools import cloud_collect, guanchao_daily as daily, history
++from tools.outlook_sync import validate_breadth
++
++
++class Interrupted(BaseException):
++    pass
++
++
++DAY = '2026-12-18'
++SLOT = '20261221previous'
++
++
++def page(day):
++    return ('<title>Test</title>const B='+json.dumps({'days':[day]})).encode()
++
++
++class RecoveryTests(unittest.TestCase):
++    def setUp(self):
++        stack = ExitStack()
++        self.addCleanup(stack.close)
++        self.root = Path(stack.enter_context(TemporaryDirectory()))
++        self.site = self.root/'site'
++        self.site.mkdir()
++        self.index = self.site/'index.html'
++        self.index.write_bytes(page('2026-12-17'))
++        self.target = self.root/'build-20261221-083000'
++        self.target.mkdir()
++        self.version = (DAY,page(DAY),b'packet')
++        self.packet = '2026-12-17'
++        self.current = 'old'
++        self.stop = None
++        self.writes = 0
++        stack.enter_context(patch.multiple(worker,ROOT=self.root,SITE=self.site,
++            anonymous=lambda:None, snapshot_day=lambda:self.packet,
++            validate=lambda target:self.version,install=self.install,
++            run=self.run_command,switch=self.switch))
++
++    def interrupt(self,point):
++        if self.stop==point:
++            self.stop=None
++            raise Interrupted()
++
++    def install(self,path):
++        self.interrupt('pending')
++        self.index.write_bytes(path.read_bytes())
++        self.interrupt('page')
++
++    def run_command(self,*args,data):
++        self.assertEqual(args[:2],('docker','exec'))
++        if self.packet!=DAY:
++            self.writes+=1
++            self.packet=DAY
++        self.interrupt('snapshot')
++        return hashlib.sha256(data).hexdigest()[:12].encode()
++
++    def switch(self,target):
++        self.current=target.name
++        self.interrupt('current')
++
++    def crash(self,point):
++        self.stop=point
++        with self.assertRaises(Interrupted):
++            worker.commit(self.target,self.version,SLOT)
++        self.assertTrue((self.root/'pending').exists())
++
++    def check_recovery(self,point):
++        self.crash(point)
++        if point!='current':
++            self.assertEqual(self.current,'old')
++        self.assertTrue(worker.recover(SLOT))
++        self.assertEqual(self.current,self.target.name)
++        self.assertEqual(self.index.read_bytes(),page(DAY))
++        self.assertEqual(self.packet,DAY)
++        self.assertEqual(self.writes,1)
++        self.assertFalse(worker.recover(SLOT))
++
++    def test_after_pending(self):
++        self.check_recovery('pending')
++
++    def test_after_page(self):
++        self.check_recovery('page')
++
++    def test_after_snapshot(self):
++        self.check_recovery('snapshot')
++
++    def test_after_current(self):
++        self.check_recovery('current')
++
++    def test_newer_page_never_replayed(self):
++        self.crash('pending')
++        self.index.write_bytes(page('2026-12-21'))
++        self.assertFalse(worker.recover(SLOT))
++        self.assertEqual(worker.page_day(self.index.read_bytes()),'2026-12-21')
++        self.assertFalse((self.root/'pending').exists())
++
++    def test_newer_packet_never_replayed(self):
++        self.crash('pending')
++        self.packet='2026-12-21'
++        self.assertFalse(worker.recover(SLOT))
++        self.assertEqual(self.current,'old')
++
++    def test_old_pending_does_not_block_collect(self):
++        for text in (SLOT,'{','{}'):
++            (self.root/'pending').write_text(text)
++            with patch.object(worker,'clean_collectors'),patch.object(worker,'refresh') as run,patch.object(worker,'status'):
++                worker.execute()
++                run.assert_called_once()
++        self.assertEqual(len(list(self.root.glob('rejected-*'))),3)
++
++    def test_next_period_collects_without_replay(self):
++        self.crash('pending')
++        self.assertFalse(worker.recover('20261221update'))
++        self.assertEqual(self.writes,0)
++
++    def test_failed_collection_visible(self):
++        with patch.object(worker,'clean_collectors'),patch.object(worker,'refresh',side_effect=ValueError),patch.object(worker,'status') as status:
++            with self.assertRaises(ValueError):
++                worker.execute()
++            self.assertEqual(status.call_args.args[0],'blocked')
++            self.assertEqual(self.current,'old')
++
++    def test_only_owned_container_is_cleaned(self):
++        cid='c'*64
++        with patch.object(worker,'run',side_effect=[cid.encode(),b'',b'']) as ps,patch.object(worker.subprocess,'run') as run:
++            worker.clean_collectors()
++            self.assertIn('label='+worker.LABEL,ps.call_args_list[0].args)
++            self.assertEqual(run.call_args.args[0][-1],cid)
++
++    def test_legacy_name_requires_matching_private_mount(self):
++        cid='a'*64
++        for folder in [self.root, self.root/'unrelated']:
++            info=f'/guanchao-collect monitor-image:latest {folder}/tmp123/build:/work'
++            responses=[b'',cid.encode(),info.encode(),cid.encode(),b'']
++            with patch.object(worker,'run',side_effect=responses) as ps,patch.object(worker.subprocess,'run') as run:
++                worker.clean_collectors()
++                if folder==self.root:
++                    self.assertEqual(ps.call_args.args,('docker','rm',cid))
++                else:
++                    run.assert_not_called()
++
++
++class IntegrityTests(unittest.TestCase):
++    def test_stale_details_even_if_matching_disk(self):
++        with TemporaryDirectory() as folder:
++            root=Path(folder)
++            (root/'dist').mkdir()
++            pages={}
++            for key in worker.DYNAMIC|worker.ARCHIVE:
++                pages[key]=f'<h1>起始 至 {DAY}</h1>'+json.dumps({'days':[DAY]})
++            def write():
++                for k,text in pages.items():
++                    name='guanchao.html' if k=='case' else f'guanchao-{k}.html'
++                    (root/'dist'/name).write_text(text,encoding='utf8')
++            bundle=dict(pages=pages,days=[DAY])
++            write()
++            worker.validate_pages(bundle,root)
++            for key in ('history','daily','timeline','study','trends','features'):
++                original=pages[key]
++                pages[key]=original.replace(DAY,'2026-12-17')
++                write()
++                with self.assertRaisesRegex(ValueError,'stale detail'):
++                    worker.validate_pages(bundle,root)
++                pages[key]=original
++
++    def test_empty_and_invalid_groups(self):
++        base=[4,4,0.1]
++        valid=[[1,1,0.1]]*4
++        validate_breadth(dict(groups=valid,baseline=base))
++        for rows in ([],valid[:3],[[1,2,0.1]]*4,[[1,1,float('nan')]]*4,[[1,0,0]]*4):
++            with self.assertRaises(ValueError):
++                validate_breadth(dict(groups=rows,baseline=base))
++
++    def test_previous_excludes_full_close(self):
++        rows=[dict(day=d+' '+t,close=100) for d in (DAY,'2026-12-21') for t in daily.CLOCK]
++        self.assertEqual(max(daily.sessions(rows,'close')),'2026-12-21')
++        self.assertEqual(max(daily.sessions(rows,'close',DAY)),DAY)
++
++    def test_previous_after_close_and_evening_agree(self):
++        days=[date(2026,12,21)-timedelta(days=i) for i in range(31)]
++        rows=[dict(day=f'{d} {t}',close=100,amount=1)
++              for d in days if d.weekday()<5 for t in daily.CLOCK]
++        def data(symbol):
++            return rows
++        with patch.object(daily,'fetch',data),patch('tools.paths.write_dist') as output,patch.object(history,'update') as update:
++            for mode,now in [('update',datetime(2026,12,18,20,30)),
++                             ('previous',datetime(2026,12,21,8,30)),
++                             ('previous',datetime(2026,12,21,15,0)),
++                             ('previous',datetime(2026,12,21,15,59))]:
++                cloud_collect.collect(mode,now)
++                html=output.call_args.args[1]
++                batch=json.JSONDecoder().raw_decode(html.split('const data=',1)[1])[0]
++                self.assertEqual(batch['days'][0],DAY)
++                self.assertEqual(update.call_args.kwargs['end_day'],DAY)
++                self.assertTrue(all(max(s)==DAY for s in batch['series'].values()))
++
++    def test_year_boundary(self):
++        self.assertEqual(archive_session(date(2026,10,7)),date(2026,9,30))
++        with patch.dict(OFFICIAL,{2026:()},clear=True):
++            with self.assertLogs('etf_monitor.calendar',level='WARNING'):
++                self.assertEqual(archive_session(date(2026,12,31),warn=True),date(2026,12,31))
++            with self.assertRaises(CalendarUnavailable):
++                daily.analyze({'2027-01-05':[]},{},dict(history_days=1))
++            with self.assertRaises(CalendarUnavailable):
++                history.check_latest(None,'2027-01-04')
++            # Synthetic coverage, not a claim about exchange announcements.
++            with patch.dict(OFFICIAL,{2027:('01-01',)}):
++                self.assertEqual(archive_session(date(2027,1,3)),date(2026,12,31))
++                self.assertEqual(archive_session(date(2027,1,4)),date(2027,1,4))
++
++    def test_single_day_repair_keeps_other_rows(self):
++        db=sqlite3.connect(':memory:')
++        self.addCleanup(db.close)
++        db.executescript("create table daily(symbol,day,close);create table units(code,day,shares);")
++        db.executemany('insert into daily values(?,?,1)',[('sz159919',DAY),('sz159922',DAY)])
++        db.execute('insert into units values(?,?,8)',('159922',DAY))
++        with patch.object(history,'codes',{'159919','159922'}),patch.object(history,'SYMBOLS',{}),patch.object(history,'safe',return_value=[
++            ('159919',DAY,5),('159922',DAY,99),('159919','2026-12-21',10)]) as fetch:
++            history.repair_session(db,DAY)
++            fetch.assert_called_once_with((history.sz,(DAY,DAY)))
++        self.assertEqual(db.execute('select shares from units order by code').fetchall(),[(5,),(8,)])
+
+附录 C · 未改变的服务和定时器配置，及本轮关键调度与截止日源码全文
+
+—— deploy/guanchao-refresh.service ——
+[Unit]
+Description=Collect and validate Guanchao market data
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+StartLimitIntervalSec=4h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=worker
+WorkingDirectory=/home/worker/guanchao-worker
+ExecStart=/usr/bin/python3 -u refresh.py
+TimeoutStartSec=30min
+Restart=on-failure
+RestartSec=10min
+UMask=0077
+
+—— deploy/guanchao-refresh.timer ——
+[Unit]
+Description=Guanchao morning catch-up and evening refresh
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 Asia/Shanghai
+OnCalendar=*-*-* 20:30:00 Asia/Shanghai
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+
+—— deploy/refresh.py ——
+"""Cloud worker. Keep monitor access outside the network-facing collector."""
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+if __package__:
+    from tools.outlook_sync import INSTALL, payload
+else:
+    from outlook_sync import INSTALL, payload
+
+ROOT = Path(__file__).resolve().parent
+SITE = Path('/srv/example-site')
+URL = 'https://example.invalid/guanchao/'
+TZ = ZoneInfo('Asia/Shanghai')
+DYNAMIC = {'history','daily','trends','study','features','timeline','policy','wording','research','splits'}
+ARCHIVE = {'case','matched','r003','review','close'}
+LABEL = 'org.guanchao.job=refresh'
+HEAD = ('<link rel="manifest" href="app.webmanifest" crossorigin="use-credentials">'
+        '<link rel="icon" href="icon.svg"><meta name="apple-mobile-web-app-capable" content="yes"><title>')
+
+
+def run(*args, data=None):
+    return subprocess.run(args, check=True, input=data, stdout=subprocess.PIPE).stdout.strip()
+
+
+def anonymous():
+    if run('curl','-sS','--max-time','20','-o','/dev/null','-w','%{http_code}',URL) != b'401':
+        raise RuntimeError('anonymous access check failed')
+
+
+def validate_pages(bundle, folder):
+    day = bundle['days'][-1]
+    if datetime.strptime(day,'%Y-%m-%d').date().isoformat()!=day:
+        raise ValueError('invalid dashboard day')
+    pages = bundle['pages']
+    if set(pages) != DYNAMIC | ARCHIVE:
+        raise ValueError('unexpected detail pages')
+    for key,html in pages.items():
+        name = 'guanchao.html' if key=='case' else f'guanchao-{key}.html'
+        if not html.strip() or (folder/'dist'/name).read_text('utf-8-sig')!=html:
+            raise ValueError(f'detail mismatch: {key}')
+        if key in {'daily','trends','study','features','timeline'}:
+            match = re.search(r'"days"\s*:\s*(?=\[)',html)
+            dates = json.JSONDecoder().raw_decode(html,match.end())[0] if match else []
+            if not dates or dates[0 if key=='daily' else -1] != day:
+                raise ValueError(f'stale detail: {key}')
+        if key=='history' and f' 至 {day}</h1>' not in html:
+            raise ValueError('stale detail: history')
+
+
+def validate(folder):
+    html = (folder/'dist/guanchao-app.html').read_text('utf8')
+    packet = payload(html)
+    bundle = json.JSONDecoder().raw_decode(html.split('const B=',1)[1])[0]
+    if (bundle['daily'] != bundle['days'][-1] or len(bundle['pages']) != 15
+            or set(bundle['pages']) != set(bundle['titles']) or '@BUNDLE' in html
+            or '<title>' not in html or len(html)<100000):
+        raise ValueError('incomplete dashboard')
+    validate_pages(bundle,folder)
+    return bundle['daily'],html.replace('<title>',HEAD,1).encode(),packet
+
+
+def install(source):
+    tmp = SITE/'.guanchao-refresh.new'
+    run('sudo','-n','install','-m','644',source,tmp)
+    run('sudo','-n','mv','-T',tmp,SITE/'index.html')
+
+
+def publish(version):
+    day,page,packet = version
+    prior = ROOT/'previous.html'
+    current = SITE/'index.html'
+    anonymous()
+    old = current.read_bytes()
+    if day < max(page_day(old),snapshot_day()):
+        raise ValueError('refusing older release')
+    if old != page:
+        prior.write_bytes(old)
+        staged = ROOT/'candidate.html'
+        staged.write_bytes(page)
+        install(staged)
+        try:
+            if current.read_bytes() != page:
+                raise RuntimeError('page digest mismatch')
+            anonymous()
+        except Exception:
+            install(prior)
+            raise
+    print('page',day,hashlib.sha256(page).hexdigest())
+    digest = hashlib.sha256(packet).hexdigest()
+    result = run('docker','exec','-i','monitor-container','python','-B','-c',INSTALL,digest,data=packet)
+    if not result.endswith(digest[:12].encode()):
+        raise RuntimeError('snapshot verification failed')
+    print('snapshot',result.decode())
+
+
+def page_day(raw):
+    return json.JSONDecoder().raw_decode(raw.decode().split('const B=',1)[1])[0]['days'][-1]
+
+
+def snapshot_day():
+    code = ("import os,json,pathlib; from etf_monitor.outlook import FILE; "
+            "p=pathlib.Path(os.environ['MONITOR_DB']).with_name(FILE); "
+            "print(json.loads(p.read_bytes())['day'] if p.exists() else '')")
+    return run('docker','exec','monitor-container','python','-B','-c',code).decode()
+
+
+def sync_dir(path):
+    if os.name=='posix':
+        fd = os.open(path,os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def record(name, fields):
+    with tempfile.NamedTemporaryFile(dir=ROOT,delete=False) as f:
+        f.write(json.dumps(fields,sort_keys=True).encode())
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,ROOT/name)
+    sync_dir(ROOT)
+
+
+def switch(target):
+    link = ROOT/('next-'+uuid4().hex)
+    link.symlink_to(target.name, target_is_directory=True)
+    link.replace(ROOT/'current')
+    sync_dir(ROOT)
+
+
+def finish(target,version):
+    publish(version)
+    switch(target)
+    (ROOT/'pending').unlink()
+    sync_dir(ROOT)
+
+
+def period(now):
+    return now.strftime('%Y%m%d')+('previous' if now.hour<16 else 'update')
+
+
+def commit(target,version,slot):
+    day,page,packet = version
+    record('pending',dict(build=target.name,day=day,slot=slot,
+                          page=hashlib.sha256(page).hexdigest(),
+                          packet=hashlib.sha256(packet).hexdigest()))
+    finish(target,version)
+
+
+def recover(slot):
+    path = ROOT/'pending'
+    if not path.exists():
+        return False
+    try:
+        saved = json.loads(path.read_text())
+        if not isinstance(saved,dict) or not re.fullmatch(r'build-[0-9]{8}-[0-9]{6}',saved['build']):
+            raise ValueError('legacy pending')
+        target = ROOT/saved['build']
+        if target.is_symlink():
+            raise ValueError('unsafe build path')
+        version = validate(target)
+        day,page,packet = version
+        if (day!=saved['day'] or hashlib.sha256(page).hexdigest()!=saved['page']
+                or hashlib.sha256(packet).hexdigest()!=saved['packet']
+                or saved['slot']!=slot):
+            raise ValueError('changed build or expired period')
+    except (KeyError,IndexError,TypeError,ValueError,FileNotFoundError,AttributeError) as exc:
+        reason = type(exc).__name__
+    else:
+        if day>=max(page_day((SITE/'index.html').read_bytes()),snapshot_day()):
+            print('recover',target.name,day)
+            finish(target,version)
+            return True
+        reason = 'obsolete date'
+    print('WARNING pending quarantined',reason)
+    path.replace(ROOT/('rejected-'+uuid4().hex))
+    sync_dir(ROOT)
+    return False
+
+
+def clean_collectors():
+    # Only our labelled, abandoned jobs. The caller holds the single worker lock.
+    ids = set(run('docker','ps','-aq','--no-trunc','--filter','label='+LABEL).decode().split())
+    # Legacy jobs had no label. Require the old image, exact name and private mount.
+    legacy = run('docker','ps','-aq','--no-trunc','--filter','name=^/guanchao-collect$').decode().strip()
+    if legacy and re.fullmatch('[a-f0-9]{64}',legacy):
+        fmt = '{{.Name}} {{.Config.Image}} {{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}'
+        info = run('docker','inspect','--format',fmt,legacy).decode().strip()
+        prefix = '/guanchao-collect monitor-image:latest '+str(ROOT)+'/'
+        if info.startswith(prefix) and re.fullmatch(r'tmp[\w-]+/build:/work',info[len(prefix):]):
+            ids.add(legacy)
+        else:
+            print('WARNING unrecognized legacy container left untouched')
+    for cid in ids:
+        if not re.fullmatch('[a-f0-9]{64}',cid):
+            raise ValueError('invalid collector id')
+        subprocess.run(['docker','stop','--time','8',cid],check=False,timeout=20)
+        if run('docker','ps','-aq','--no-trunc','--filter','id='+cid):
+            run('docker','rm',cid)
+
+
+def refresh(now):
+    mode = 'previous' if now.hour<16 else 'update'
+    source = (ROOT/'current').resolve(strict=True)
+    image = (ROOT/'collector-image').read_text().strip()
+    if not re.fullmatch('sha256:[0-9a-f]{64}',image):
+        raise ValueError('invalid collector image')
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        candidate = Path(temp)/'build'
+        # Never carry forward a generated page when its builder failed to run.
+        skip = {'guanchao-'+key+'.html' for key in DYNAMIC | {'app'}}
+        shutil.copytree(source,candidate,ignore=lambda path,names: skip if Path(path)==source/'dist' else set())
+        subprocess.run(['docker','run','--rm','--name','guanchao-collect-'+uuid4().hex,
+                        '--label',LABEL,'--memory=800m','--cpus=1',
+                        '--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL',
+                        '--security-opt','no-new-privileges','--entrypoint','python',
+                        '-v',f'{candidate}:/work','-w','/work',image,
+                        '-m','tools.cloud_collect',mode],check=True,timeout=1500)
+        version = validate(candidate)
+        target = ROOT/('build-'+now.strftime('%Y%m%d-%H%M%S'))
+        candidate.rename(target)
+        sync_dir(ROOT)
+    commit(target,version,period(now))
+    for item in sorted(ROOT.glob('build-20??????-??????'))[:-4]:
+        if item.is_dir() and not item.is_symlink() and item != target:
+            shutil.rmtree(item)
+
+
+def status(state,**details):
+    now = datetime.now(TZ).isoformat()
+    record('status.json',dict(state=state,time=now,**details))
+    # No logs, identifiers or error details in the dashboard response.
+    record('public-status.json',dict(state=state,time=now,day=details.get('day')))
+    tmp = SITE/'.refresh-status.new'
+    run('sudo','-n','install','-m','644',ROOT/'public-status.json',tmp)
+    run('sudo','-n','mv','-T',tmp,SITE/'refresh-status.json')
+
+
+def execute():
+    now = datetime.now(TZ)
+    print('start',now.isoformat(),'period',period(now))
+    try:
+        clean_collectors()
+        if not recover(period(now)):
+            refresh(now)
+    except Exception as exc:
+        print('ERROR update blocked',type(exc).__name__,'pending',(ROOT/'pending').exists(),flush=True)
+        status('blocked',started=now.isoformat(),error=type(exc).__name__,
+               pending=(ROOT/'pending').exists())
+        raise
+    status('ok',started=now.isoformat(),day=page_day((SITE/'index.html').read_bytes()))
+
+
+if __name__ == '__main__':
+    import fcntl
+    with (ROOT/'lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        execute()
+
+—— tools/cloud_collect.py ——
+"""Cloud-only retries for public sources, without changing research inputs."""
+import sys
+import time
+from datetime import timedelta
+from unittest.mock import patch
+
+import requests
+
+from tools import guanchao_daily, history
+from etf_monitor.core import local_now
+from etf_monitor.calendar import archive_session
+
+
+def retry(fetch):
+    def attempt(*args, **kwargs):
+        for delay in (1, 3, None):
+            try:
+                return fetch(*args, **kwargs)
+            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+                if delay is None:
+                    raise
+                print('retry', fetch.__name__, delay, flush=True)
+                time.sleep(delay)
+    return attempt
+
+
+def collect(mode, now=None):
+    if mode not in ('previous', 'update'):
+        raise ValueError(mode)
+    now = now or local_now()
+    previous = mode == 'previous'
+    cutoff = now.date() - timedelta(days=int(previous or now.hour < 16))
+    target = str(archive_session(cutoff, warn=True))
+    print('mode',mode,'target',target,flush=True)
+    with patch.object(guanchao_daily, 'fetch', retry(guanchao_daily.fetch)):
+        guanchao_daily.refresh(end_day=target)
+    with patch.object(history, 'request', retry(history.request)), patch.object(
+            requests, 'get', retry(requests.get)):
+        history.update(previous=previous, end_day=target)
+
+
+if __name__ == '__main__':
+    collect(sys.argv[1])
+
+—— tools/guanchao_daily.py ——
+"""Download public bars and build a self-contained rolling dashboard."""
+from datetime import date, timedelta
+import json
+import math
+from statistics import median
+import tomllib
+
+from etf_monitor.calendar import archive_session
+from etf_monitor.market import Sina, requests
+from tools.index_case import SYMBOLS, TIMES
+from tools.guanchao import ROOT
+
+CLOCK = [t[11:] for t in TIMES[1:]]
+
+
+def fetch(symbol):
+    response = requests.get(Sina.url, params=dict(symbol=symbol, scale=5, ma="no", datalen=1023), timeout=15)
+    response.raise_for_status()
+    return response.json()["result"]["data"]
+
+
+def sessions(rows, key, end_day=None):
+    out = {}
+    for row in rows:
+        day, time = row["day"].split()
+        if (end_day and day > end_day) or time not in CLOCK:
+            continue
+        points = out.setdefault(day, {})
+        value = float(row[key])
+        if time in points or not math.isfinite(value) or value < 0 or (key == "close" and not value):
+            raise ValueError(row["day"])
+        points[time] = value
+    return {day: [points[t] for t in CLOCK] for day, points in out.items() if len(points) == 48}
+
+
+def analyze(series, amounts, cfg):
+    result = {}
+    for day in sorted(series):
+        d = date.fromisoformat(day)
+        if archive_session(d) != d:
+            continue
+        history = []
+        for _ in range(cfg["history_days"]):
+            d = archive_session(d - timedelta(days=1))
+            history.append(str(d))
+        if history[0] not in series or day not in amounts:
+            continue
+        past = [amounts[h] for h in history if h in amounts]
+        if len(past) < cfg["min_samples"]:
+            continue
+        base = series[history[0]][-1]
+        prices = [round((p / base - 1)*100, 4) for p in series[day]]
+        events = []
+        for i, value in enumerate(amounts[day]):
+            samples = [p[i] for p in past if p[i] > 0]
+            if len(samples) < cfg["min_samples"]:
+                break
+            ratio = value / median(samples)
+            if ratio >= cfg["threshold"]:
+                events.append([i, round(ratio, 3), round(value / 1e8, 3), len(samples)])
+        else:
+            result[day] = dict(p=prices, e=events, n=len(past))
+    return result
+
+
+def refresh(end_day=None):
+    cfg = tomllib.loads((ROOT / 'monitor.toml').read_text(encoding='utf8'))
+    data = {}
+    for name, symbol in SYMBOLS.items():
+        index = sessions(fetch(symbol), 'close', end_day)
+        codes = cfg['groups'][name]
+        funds = [sessions(fetch(('sz' if c.startswith('1') else 'sh') + c), 'amount', end_day) for c in codes]
+        amounts = {d: list(map(sum, zip(*(f[d] for f in funds)))) for d in set.intersection(*map(set, funds))}
+        data[name] = analyze(index, amounts, cfg['market'])
+        print(symbol, len(data[name]), max(data[name], default=None))
+    days = sorted(set.intersection(*map(set, data.values())), reverse=True)
+    if not days:
+        raise ValueError("No complete sessions")
+    if end_day and days[0] != end_day:
+        raise ValueError(f"盘中复盘最新 {days[0]}，目标 {end_day}，保留原页面")
+    payload = dict(days=days, series=data, times=[t[:5] for t in CLOCK], threshold=cfg['market']['threshold'])
+    from tools.paths import write_dist
+    template = ROOT / 'tools/guanchao_daily.html'
+    write_dist('guanchao-daily.html', template.read_text(encoding='utf-8-sig').replace('@DATA', json.dumps(payload, allow_nan=False)))
+
+
+if __name__ == '__main__':
+    refresh()

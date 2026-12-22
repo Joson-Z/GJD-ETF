@@ -63,6 +63,15 @@ docker compose run --rm --no-deps monitor test-qq
 
 确认 QQ 实收后，将 `MONITOR_MODE` 改为 `push`，运行 `docker compose up -d monitor`。QQ 的 `accepted` 表示平台受理。接收账号绑定在 SQLite 同一数据卷中。QQ 简报默认显示公告标题，原文链接保存在归档简报。将公告网址在 QQ 开放平台注册后，可设 `QQ_ALLOW_URLS=1` 随简报发送。
 
+### 自定义价格预警与 QQ 单聊提醒
+
+手机端在观潮首页「价格预警」或 ETF 详情页入口设置沪深场内 ETF（保留 3 位小数）与 A 股个股（保留 2 位小数）的目标价。规则保存在云端 `monitor` 持久卷，交易日北京时间 09:30–11:30、13:00–15:00（每段结束保留 30 秒末笔抓取窗口）默认每 10 秒轮询一次，与原有五次简报独立运行、独立记账。
+
+- **独立开关**：默认 `ALERT_ENABLED=0`、`ALERT_API_BIND=`（不监听接口）、`ALERT_PUSH_MODE=record`（仅记录）。开启 API 须同时配置非空随机 `ALERT_PROXY_TOKEN`（空令牌拒绝所有访问）；开启 QQ 实发须同时满足 `MONITOR_MODE=push`、`PUSH_CHANNEL=qq`、`ALERT_ENABLED=1`、`ALERT_PUSH_MODE=push`、QQ 已绑定且后台轮询心跳正常。`record` 与 `qq` 分开去重计次，切换 `push` 时不自动补发历史记录。
+- **线上路由**：将 `deploy/nginx-guanchao-alerts.conf` 中的 `/guanchao/api/alerts` 反代片段加入 Nginx（与 `/guanchao/` 共用 `auth_basic` 并配置 `ALERT_PROXY_TOKEN`），写操作额外校验同源头 `X-Guanchao-Action: 1`、`Origin` 与 `Sec-Fetch-Site`。
+- **排查失败与状态**：手机端「最近触发记录」或命令行 `docker compose exec monitor python -m etf_monitor alert-status` 可查每条事件的 `QQ 已受理`、`仅记录`、`平台拒绝`、`结果未知`、`过期未发`、`已取消` 状态。结果未知时禁止自动盲重发，须先在 QQ 单聊人工核对。
+- **停用与回退**：在 `.env` 设置 `ALERT_ENABLED=0` 并运行 `docker compose up -d monitor`，后端即立刻拒绝所有新增/编辑/删除写操作（返回 `503`），同时保留经认证的只读历史查询；清空 `ALERT_API_BIND=` 则彻底关闭监听端口。历史规则、触发记录和原有五次简报均不受影响。
+
 ### 收盘白话简报试验
 
 2026 年 12 月 8 日用当天 15:00 的正式简报做了一次试验。WorkBuddy 使用 Kimi K3.1 Pro 生成白话试稿，经人工核对后由「追追」单独发到 QQ，已确认实收。反馈是内容没讲到点子上。这次试稿主要重述了原报的涨跌、份额和缺数，简报究竟要回答哪个问题，还需要重新想清楚。

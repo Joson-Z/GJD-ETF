@@ -1,0 +1,739 @@
+观潮 | 云端自动更新与 QQ 简报独立复审
+2026-12-21 · 北京时间 · 送审稿，尚无第三方结论
+
+给 Gemini 的任务
+请作为独立工程评审人，仅依据本文所附实现与验收记录，判断这套已上线的系统是否适合继续无人值守运行。请先给出“通过 / 有条件通过 / 暂不通过”及一句依据，再列最多五项关键发现。每项写明严重度、文件及函数或行号、触发条件、可观察后果、最小修复与验收方法。区分已确认缺陷、待验证风险和改进建议。若证据不足，说明缺什么。最后给出首次晚间任务和次日盘前的验收清单，单列需要暂停自动发布的条件。请用中文回答。无需联网、执行代码、访问生产环境或给出投资建议。
+
+一、目标和边界
+原本机更新任务已取消，电脑会断网或关机。云端独立采集公开 A 股 ETF 数据，生成需登录访问的仪表盘，将公开统计快照交给独立的 QQ 监控服务。云端历史库为主库。已有 QQ 发送时点为 09:00、11:00、13:00、14:30、15:00。更新程序不应直接发消息、重复投递、改写已生成的历史简报或把补采当成事前已知。份额和成交量均不能证明特定买方身份。
+
+二、变更和运行顺序
+• 一组 systemd 服务及持久化定时器，每天 08:30 补采，20:30 更新。按实际启动时刻选择模式。进程失败后间隔 10 分钟重试，4 小时窗口限启动 3 次。
+• 从 current 复制构建副本。Docker 采集容器挂载副本，不挂载 QQ 数据卷或 Docker 套接字。宿主机发布程序可调用 Docker 和 sudo。运行时使用监控镜像的 latest 标签，构建代码来自工作副本。
+• 校验后切换 current，写 pending，发布页面，再独立同步快照。页面和快照各自替换。请评估中断时是否一致、能否恢复。保留最近四个常规构建及初始工作目录。
+• 盘前用上个交易日收盘行情，收盘简报才显示下个交易日。旧版即使缺份额也会写“扩份仍跌”。新版区分缺数、前日快照、同日快照，缺收盘价时提示等待。行情与份额日期应分别可辨，过期或迟到数据不得支持当前判断。
+
+三、验收证据及局限
+以下是实施方的观察摘要，未提供原始生产日志。附件中的代码是本地工作区版本及指定节选，部署标识已替换，不是整个仓库。
+• 09:00 真实盘前简报使用 12 月 18 日行情，当时云端统计仅到 12 月 17 日。简报提示快照未就绪，核对事项仍出现“扩份仍跌”。当日该时点仅查到一条平台 accepted 记录，未核实手机实收。此记录早于本次修复。
+• 隔离采集中遇到行情超时、深交所批量请求重置，首次校验拦截了缺失数据。按单日补齐 15 条份额和 1 条日线后，12 月 18 日共核齐 57 条日线、54 条 ETF 份额、10 条样本净值。断网构建和研究回放通过，页面包含 15 个详情页。首次发布由人工调用发布函数完成。另一次带请求重试的独立试跑生成相同快照。
+• 上线时 HTTPS 匿名访问 401，认证访问 200，内容摘要与发布文件匹配。常规定时任务仅检查匿名 401 及服务器文件内容。未将登录口令交给自动更新进程。
+• 新文案在断网容器分别用无快照和已补齐快照回放，未发送测试消息。监控容器在非推送时段更新，09:56 复查运行正常、重启计数为零，当日仍仅有原 09:00 记录。
+• 本地 83 项单元测试通过。另在云端模拟采集子进程非零退出，确认未调用发布函数。尚无整套 systemd 首次自动运行、发布中途断电、快照失败跨时段恢复或新版文案真实手机实收的验收证据。首次计划触发为 12 月 21 日 20:30。2027 年本地正式休市表尚未覆盖。
+
+四、请重点挑战的场景
+1. 跨日重启、周末和跨年、08:30 采集延迟超过 09:00、外部接口部分失败时，如何保证日期和研究样本可信？
+2. 分别在 current 切换后、pending 写入后、页面替换后、快照安装后中断。下次执行能否恢复？旧 pending 是否会阻塞更新？
+3. 固定容器名、服务超时、锁、重试和历史版本清理能否协同？隔离和发布权限是否合适？
+4. 页面存在但详情内容陈旧、同日快照字段不全、迟到或缺行情时，现有检查能否防止误导？哪些应当保留旧版，哪些可降级显示？
+
+五、代码附录
+各行开头为原文件行号。省略处不代表代码不存在。示例地址、系统账号和容器名称已替换。未附生产数据、凭据、个人档案或接收人信息。
+
+—— deploy/guanchao-refresh.timer ——
+   1 | [Unit]
+   2 | Description=Guanchao morning catch-up and evening refresh
+   3 | 
+   4 | [Timer]
+   5 | OnCalendar=*-*-* 08:30:00 Asia/Shanghai
+   6 | OnCalendar=*-*-* 20:30:00 Asia/Shanghai
+   7 | AccuracySec=5s
+   8 | Persistent=true
+   9 | 
+  10 | [Install]
+  11 | WantedBy=timers.target
+
+—— deploy/guanchao-refresh.service ——
+   1 | [Unit]
+   2 | Description=Collect and validate Guanchao market data
+   3 | After=docker.service network-online.target
+   4 | Requires=docker.service
+   5 | Wants=network-online.target
+   6 | StartLimitIntervalSec=4h
+   7 | StartLimitBurst=3
+   8 | 
+   9 | [Service]
+  10 | Type=oneshot
+  11 | User=worker
+  12 | WorkingDirectory=/home/worker/guanchao-worker
+  13 | ExecStart=/usr/bin/python3 -u refresh.py
+  14 | TimeoutStartSec=30min
+  15 | Restart=on-failure
+  16 | RestartSec=10min
+  17 | UMask=0077
+
+—— deploy/refresh.py ——
+   1 | """Cloud worker. Keep monitor access outside the network-facing collector."""
+   2 | from datetime import datetime
+   3 | import fcntl
+   4 | import hashlib
+   5 | import json
+   6 | import os
+   7 | from pathlib import Path
+   8 | import shutil
+   9 | import subprocess
+  10 | import tempfile
+  11 | from zoneinfo import ZoneInfo
+  12 | 
+  13 | if __package__:
+  14 |     from tools.outlook_sync import INSTALL, payload
+  15 | else:
+  16 |     from outlook_sync import INSTALL, payload
+  17 | 
+  18 | ROOT = Path(__file__).resolve().parent
+  19 | SITE = Path('/srv/example-site')
+  20 | URL = 'https://example.invalid/guanchao/'
+  21 | TZ = ZoneInfo('Asia/Shanghai')
+  22 | HEAD = ('<link rel="manifest" href="app.webmanifest" crossorigin="use-credentials">'
+  23 |         '<link rel="icon" href="icon.svg"><meta name="apple-mobile-web-app-capable" content="yes"><title>')
+  24 | 
+  25 | 
+  26 | def run(*args, data=None):
+  27 |     return subprocess.run(args, check=True, input=data, stdout=subprocess.PIPE).stdout.strip()
+  28 | 
+  29 | 
+  30 | def anonymous():
+  31 |     if run('curl','-sS','--max-time','20','-o','/dev/null','-w','%{http_code}',URL) != b'401':
+  32 |         raise RuntimeError('anonymous access check failed')
+  33 | 
+  34 | 
+  35 | def validate(folder):
+  36 |     html = (folder/'dist/guanchao-app.html').read_text('utf8')
+  37 |     packet = payload(html)
+  38 |     bundle = json.JSONDecoder().raw_decode(html.split('const B=',1)[1])[0]
+  39 |     if (bundle['daily'] != bundle['days'][-1] or len(bundle['pages']) != 15
+  40 |             or set(bundle['pages']) != set(bundle['titles']) or '@BUNDLE' in html
+  41 |             or '<title>' not in html or len(html)<100000):
+  42 |         raise ValueError('incomplete dashboard')
+  43 |     return bundle['daily'],html.replace('<title>',HEAD,1).encode(),packet
+  44 | 
+  45 | 
+  46 | def install(source):
+  47 |     tmp = SITE/'.guanchao-refresh.new'
+  48 |     run('sudo','-n','install','-m','644',source,tmp)
+  49 |     run('sudo','-n','mv','-T',tmp,SITE/'index.html')
+  50 | 
+  51 | 
+  52 | def publish(folder):
+  53 |     day,page,packet = validate(folder)
+  54 |     prior = ROOT/'previous.html'
+  55 |     current = SITE/'index.html'
+  56 |     anonymous()
+  57 |     old = current.read_bytes()
+  58 |     old_day = json.JSONDecoder().raw_decode(old.decode().split('const B=',1)[1])[0]['days'][-1]
+  59 |     if day < old_day:
+  60 |         raise ValueError('refusing older page')
+  61 |     if old != page:
+  62 |         prior.write_bytes(old)
+  63 |         staged = ROOT/'candidate.html'
+  64 |         staged.write_bytes(page)
+  65 |         install(staged)
+  66 |         try:
+  67 |             if current.read_bytes() != page:
+  68 |                 raise RuntimeError('page digest mismatch')
+  69 |             anonymous()
+  70 |         except Exception:
+  71 |             install(prior)
+  72 |             raise
+  73 |     print('page',day,hashlib.sha256(page).hexdigest())
+  74 |     digest = hashlib.sha256(packet).hexdigest()
+  75 |     result = run('docker','exec','-i','monitor-container','python','-B','-c',INSTALL,digest,data=packet)
+  76 |     if not result.endswith(digest[:12].encode()):
+  77 |         raise RuntimeError('snapshot verification failed')
+  78 |     print('snapshot',result.decode())
+  79 | 
+  80 | 
+  81 | def refresh():
+  82 |     now = datetime.now(TZ)
+  83 |     mode = 'previous' if now.hour<16 else 'update'
+  84 |     source = (ROOT/'current').resolve(strict=True)
+  85 |     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+  86 |         candidate = Path(temp)/'build'
+  87 |         shutil.copytree(source,candidate)
+  88 |         subprocess.run(['docker','run','--rm','--name','guanchao-collect','--memory=800m','--cpus=1',
+  89 |                         '--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL',
+  90 |                         '--security-opt','no-new-privileges','--entrypoint','sh',
+  91 |                         '-v',f'{candidate}:/work','-w','/work','monitor-image:latest','-ec',
+  92 |                         'python -m tools.cloud_collect '+mode],
+  93 |                        check=True)
+  94 |         day,_,_ = validate(candidate)
+  95 |         target = ROOT/('build-'+now.strftime('%Y%m%d-%H%M%S'))
+  96 |         candidate.rename(target)
+  97 |     link = ROOT/'next'
+  98 |     if link.is_symlink():
+  99 |         link.unlink()
+ 100 |     link.symlink_to(target.name)
+ 101 |     link.replace(ROOT/'current')
+ 102 |     (ROOT/'pending').write_text(now.strftime('%Y%m%d')+mode)
+ 103 |     publish(target)
+ 104 |     (ROOT/'pending').unlink()
+ 105 |     for item in sorted(ROOT.glob('build-20??????-??????'))[:-4]:
+ 106 |         if item.is_dir() and not item.is_symlink() and item != target:
+ 107 |             shutil.rmtree(item)
+ 108 | 
+ 109 | 
+ 110 | if __name__ == '__main__':
+ 111 |     with (ROOT/'lock').open('a') as lock:
+ 112 |         fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+ 113 |         if (ROOT/'pending').exists():
+ 114 |             pending = (ROOT/'pending').read_text()
+ 115 |             publish(ROOT/'current')
+ 116 |             (ROOT/'pending').unlink()
+ 117 |             now = datetime.now(TZ)
+ 118 |             if pending == now.strftime('%Y%m%d')+('previous' if now.hour<16 else 'update'):
+ 119 |                 raise SystemExit(0)
+ 120 |         refresh()
+
+—— tools/cloud_collect.py ——
+   1 | """Cloud-only retries for public sources, without changing research inputs."""
+   2 | import sys
+   3 | import time
+   4 | from unittest.mock import patch
+   5 | 
+   6 | import requests
+   7 | 
+   8 | from tools import guanchao_daily, history
+   9 | 
+  10 | 
+  11 | def retry(fetch):
+  12 |     def attempt(*args, **kwargs):
+  13 |         for delay in (1, 3, None):
+  14 |             try:
+  15 |                 return fetch(*args, **kwargs)
+  16 |             except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+  17 |                 if delay is None:
+  18 |                     raise
+  19 |                 print('retry', fetch.__name__, delay, flush=True)
+  20 |                 time.sleep(delay)
+  21 |     return attempt
+  22 | 
+  23 | 
+  24 | def collect(mode):
+  25 |     if mode not in ('previous', 'update'):
+  26 |         raise ValueError(mode)
+  27 |     with patch.object(guanchao_daily, 'fetch', retry(guanchao_daily.fetch)):
+  28 |         guanchao_daily.refresh()
+  29 |     with patch.object(history, 'request', retry(history.request)), patch.object(
+  30 |             requests, 'get', retry(requests.get)):
+  31 |         history.update(previous=mode == 'previous')
+  32 | 
+  33 | 
+  34 | if __name__ == '__main__':
+  35 |     collect(sys.argv[1])
+
+—— tools/history.py ——
+  55 |     func,arg = job
+  56 |     time.sleep(.22)
+  57 |     try:
+  58 |         rows = func(arg)
+  59 |         if rows:
+  60 |             return rows
+  61 |         print('empty',arg,flush=True)
+  62 |     except Exception as e:
+  63 |         print(arg,str(e)[:130],flush=True)
+  64 |     return []
+  65 | 
+
+—— tools/history.py ——
+ 172 | def check_latest(db, end):
+ 173 |     """Avoid reporting success when all daily requests returned stale data."""
+ 174 |     from etf_monitor.calendar import official_days
+ 175 |     closed = official_days()
+ 176 |     day = date.fromisoformat(end)
+ 177 |     while day.year in closed and (day.weekday() >= 5 or day in closed[day.year]):
+ 178 |         day -= timedelta(days=1)
+ 179 |     if day.year not in closed:
+ 180 |         raise RuntimeError(f"交易日历未覆盖 {day.year}，请核对日期")
+ 181 |     latest = str(day)
+ 182 |     quotes = {r[0] for r in db.execute("select symbol from daily where day=?", (latest,))}
+ 183 |     shares = {r[0] for r in db.execute("select code from units where day=?", (latest,))}
+ 184 |     missing = set(SYMBOLS.values()) - quotes
+ 185 |     funds = tomllib.loads((ROOT/'monitor.toml').read_text('utf8'))['groups']
+ 186 |     required = {code for name in SYMBOLS for code in funds[name]}
+ 187 |     missing_units = required - shares
+ 188 |     if missing or missing_units:
+ 189 |         raise RuntimeError(f"{latest} 指数缺失 {sorted(missing)}，宽基份额缺失 {sorted(missing_units)}")
+ 190 |     return latest
+ 191 | 
+ 192 | 
+ 193 | def update(previous=False):
+ 194 |     global START, END, INCREMENTAL
+ 195 |     from etf_monitor.core import local_now
+ 196 |     from tools.trends import build
+ 197 |     now = local_now()
+ 198 |     END = str(now.date() if now.hour>=16 and not previous else now.date()-timedelta(days=1))
+ 199 |     db=sqlite3.connect(ROOT/'data/history.sqlite')
+ 200 |     latest=db.execute("select max(day) from daily where symbol='sh000300'").fetchone()[0]
+ 201 |     if latest > END:
+ 202 |         raise RuntimeError("已有较新行情，请使用 update，避免混用日期")
+ 203 |     START=str(date.fromisoformat(latest)-timedelta(days=7))
+ 204 |     INCREMENTAL=(date.fromisoformat(END)-date.fromisoformat(START)).days<85
+ 205 |     for mode in ('daily','sh','sz','policy'):
+ 206 |         main(mode)
+ 207 |     missing=db.execute("""select count(*) from daily d where day>=? and symbol not like 'sh0%'
+ 208 |         and not exists(select 1 from units u where u.day=d.day and u.code=substr(d.symbol,3))""",(START,)).fetchone()[0]
+ 209 |     print('through',db.execute("select max(day) from daily where symbol='sh000300'").fetchone()[0], 'missing shares',missing)
+ 210 |     from tools.unit_nav import refresh
+ 211 |     refresh()
+ 212 |     day=check_latest(db, END)
+ 213 |     expected={('sh' if c.startswith('5') else 'sz')+c for c in codes}
+ 214 |     absent=expected-{r[0] for r in db.execute("select symbol from daily where day=? and close>0",(day,))}
+ 215 |     from tools.unit_nav import SAMPLES
+ 216 |     missing_nav = {s['code'] for s in SAMPLES} - {r[0] for r in db.execute(
+ 217 |         'SELECT code FROM unit_nav WHERE day=? AND nav>0',(day,))}
+ 218 |     db.close()
+ 219 |     if absent or missing or missing_nav:
+ 220 |         raise RuntimeError(f"{day} 日线缺失 {sorted(absent)}，份额缺失 {missing} 条，净值未到 {sorted(missing_nav)}，保留原页面")
+ 221 |     import tools.history_report
+ 222 |     build(observe=not previous)
+
+—— tools/outlook_sync.py ——
+   1 | """Deliver just the dashboard's public aggregates to the existing QQ monitor."""
+   2 | import hashlib
+   3 | import json
+   4 | import shlex
+   5 | 
+   6 | PROJECT = '/home/worker/monitor-project'
+   7 | INSTALL = """
+   8 | import hashlib,json,os,sys,tempfile
+   9 | from pathlib import Path
+  10 | from etf_monitor.outlook import FILE
+  11 | data=sys.stdin.buffer.read()
+  12 | digest=hashlib.sha256(data).hexdigest()
+  13 | if digest!=sys.argv[1]:
+  14 |     raise ValueError("transfer mismatch")
+  15 | obj=json.loads(data)
+  16 | path=Path(os.environ['MONITOR_DB']).with_name(FILE)
+  17 | if path.exists():
+  18 |     old=path.read_bytes()
+  19 |     if old==data:
+  20 |         print('current',obj['day'],digest[:12])
+  21 |         sys.exit(0)
+  22 |     if json.loads(old)['day']>obj['day']:
+  23 |         raise ValueError("older snapshot")
+  24 | with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as temp:
+  25 |     temp.write(data)
+  26 |     temp.flush()
+  27 |     os.fsync(temp.fileno())
+  28 | os.replace(temp.name,path)
+  29 | if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
+  30 |     raise ValueError("install mismatch")
+  31 | print('updated',obj['day'],digest[:12])
+  32 | """
+  33 | 
+  34 | 
+  35 | def payload(html):
+  36 |     bundle=json.JSONDecoder().raw_decode(html.split('const B=',1)[1])[0]
+  37 |     obj=bundle['outlook']
+  38 |     if (set(obj)!={'version','start','day','focus','policy','broad'} or obj['version']!=1
+  39 |             or obj['day']!=bundle['days'][-1] or obj['focus']['code']!='588170'
+  40 |             or any(v['flow_1'][-1] is None for v in bundle['series'].values())):
+  41 |         raise ValueError('outlook snapshot incomplete')
+  42 |     data=json.dumps(obj,ensure_ascii=False,sort_keys=True,allow_nan=False).encode()
+  43 |     if len(data)>65536:
+  44 |         raise ValueError('unexpected snapshot size')
+  45 |     return data
+  46 | 
+  47 | 
+  48 | def sync(client,html):
+  49 |     data=payload(html)
+  50 |     digest=hashlib.sha256(data).hexdigest()
+  51 |     command=f"cd {PROJECT} && docker compose exec -T monitor python -c {shlex.quote(INSTALL)} {digest}"
+  52 |     stdin,out,err=client.exec_command(command,timeout=45)
+  53 |     stdin.write(data)
+  54 |     stdin.flush()
+  55 |     stdin.channel.shutdown_write()
+  56 |     status=out.read().decode().strip()
+  57 |     if out.channel.recv_exit_status() or not status.endswith(digest[:12]):
+  58 |         raise RuntimeError('QQ research sync failed, previous snapshot may still be active')
+  59 |     print('QQ research',status)
+
+—— etf_monitor/calendar.py ——
+   1 | import logging
+   2 | from datetime import date, timedelta
+   3 | 
+   4 | from .core import Settings, local_now
+   5 | 
+   6 | LOG = logging.getLogger(__name__)
+   7 | ONE_DAY = timedelta(days=1)
+   8 | # 上交所和深交所公布的年度安排。周末由 is_open 处理。
+   9 | OFFICIAL = {
+  10 |     2025: ("01-01", "01-28/02-04", "04-04/04-06", "05-01/05-05", "05-31/06-02", "10-01/10-08"),
+  11 |     2026: ("01-01/01-03", "02-15/02-23", "04-04/04-06", "05-01/05-05", "06-19/06-21",
+  12 |            "09-25/09-27", "10-01/10-07"),
+  13 | }
+  14 | 
+  15 | 
+  16 | class CalendarUnavailable(RuntimeError):
+  17 |     pass
+  18 | 
+  19 | 
+  20 | def official_days() -> dict[int, set[date]]:
+  21 |     years = {}
+  22 |     for year, holidays in OFFICIAL.items():
+  23 |         closed = set()
+  24 |         for holiday in holidays:
+  25 |             first, _, last = holiday.partition("/")
+  26 |             start = date.fromisoformat(f"{year}-{first}")
+  27 |             end = date.fromisoformat(f"{year}-{last or first}")
+  28 |             closed.update(start + ONE_DAY * offset for offset in range((end - start).days + 1))
+  29 |         years[year] = closed
+  30 |     return years
+  31 | 
+  32 | 
+  33 | class TradingCalendar:
+  34 |     def __init__(self, db, settings: Settings):
+  35 |         self.db = db
+  36 |         self.settings = settings
+  37 |         self.official = official_days()
+  38 |         self.remote_days = {date.fromisoformat(row[0]) for row in db.execute("SELECT day FROM trade_days")}
+  39 |         self.remote_start = min(self.remote_days, default=date.max)
+  40 |         self.remote_end = max(self.remote_days, default=date.min)
+  41 |         self.refresh_attempted = False
+  42 | 
+  43 |     def refresh(self) -> None:
+  44 |         self.refresh_attempted = True
+  45 |         try:
+  46 |             import akshare as ak
+  47 | 
+  48 |             new_days = {date.fromisoformat(str(value)[:10]) for value in ak.calendar_trade_date_hist_sina()["trade_date"]}
+  49 |             if not new_days:
+  50 |                 raise ValueError("交易日历为空")
+  51 |         except Exception as exc:
+  52 |             LOG.warning("新浪交易日历刷新失败 (%s)", type(exc).__name__)
+  53 |             return
+  54 |         self.remote_days = new_days
+  55 |         self.remote_start, self.remote_end = min(new_days), max(new_days)
+  56 |         with self.db:
+  57 |             self.db.execute("DELETE FROM trade_days")
+  58 |             self.db.executemany("INSERT INTO trade_days VALUES (?)", ((day.isoformat(),) for day in new_days))
+  59 | 
+  60 |     def is_open(self, day: date) -> bool:
+  61 |         if day in self.settings.extra_open:
+  62 |             return True
+  63 |         if day in self.settings.extra_closed or day.weekday() >= 5:
+  64 |             return False
+  65 |         if day.year in self.official:
+  66 |             return day not in self.official[day.year]
+  67 |         # Future dates use the calendar only if it contains a later session or this session.
+  68 |         possibly_stale = self.remote_end < day + timedelta(days=15)
+  69 |         if not self.refresh_attempted and possibly_stale and day >= local_now().date() - timedelta(days=60):
+  70 |             self.refresh()
+  71 |         if not self.refresh_attempted and not self.remote_days:
+  72 |             self.refresh()
+  73 |         if self.remote_start <= day <= self.remote_end:
+  74 |             return day in self.remote_days
+  75 |         raise CalendarUnavailable(f"交易日历未覆盖 {day.isoformat()}")
+  76 | 
+  77 |     def previous(self, day: date, count: int) -> list[date]:
+  78 |         history = []
+  79 |         cursor = day
+  80 |         while len(history) < count:
+  81 |             cursor -= ONE_DAY
+  82 |             if self.is_open(cursor):
+  83 |                 history.append(cursor)
+  84 |         return history
+
+—— etf_monitor/outlook.py ——
+   1 | """QQ reading view. No API calls, no position data, no changes to delivery state."""
+   2 | from __future__ import annotations
+   3 | 
+   4 | import json
+   5 | import logging
+   6 | import math
+   7 | import re
+   8 | from datetime import date, datetime, timedelta
+   9 | from pathlib import Path
+  10 | 
+  11 | from .calendar import CalendarUnavailable, TradingCalendar
+  12 | from .core import CLOSE, PREMARKET, SHANGHAI, at, session_ends
+  13 | 
+  14 | LOG = logging.getLogger(__name__)
+  15 | FILE = 'guanchao-outlook-v1.json'
+  16 | HEADER = '【观潮简读】'
+  17 | DIVIDER = '\n\n──── 完整归档 ────\n'
+  18 | BROAD = ('510300', '510500', '512100')
+  19 | FOCUS = '588170'
+  20 | AI = '515980'
+  21 | MIN_SAMPLE = 20
+  22 | 
+  23 | 
+  24 | def read_packet(path: Path, cutoff: datetime, valid_days):
+  25 |     try:
+  26 |         with path.open('rb') as f:
+  27 |             import os
+  28 |             arrived = datetime.fromtimestamp(os.fstat(f.fileno()).st_mtime, SHANGHAI).replace(tzinfo=None)
+  29 |             if arrived > cutoff:
+  30 |                 return None
+  31 |             data = json.loads(f.read(65537))
+  32 |         if data['version'] != 1 or data['day'] not in {str(d) for d in valid_days}:
+  33 |             return None
+  34 |         if data['focus']['code'] != FOCUS:
+  35 |             return None
+  36 |         return data
+  37 |     except (OSError, KeyError, TypeError, ValueError):
+  38 |         return None
+  39 | 
+  40 | 
+  41 | def following(db, settings, day):
+  42 |     calendar = TradingCalendar(db, settings)
+  43 |     # A missing future calendar must not block or refresh inside the report transaction.
+  44 |     calendar.refresh_attempted = True
+  45 |     for offset in range(1, 17):
+  46 |         candidate = day + timedelta(days=offset)
+  47 |         try:
+  48 |             if calendar.is_open(candidate):
+  49 |                 return candidate
+  50 |         except CalendarUnavailable:
+  51 |             break
+  52 |     return None
+  53 | 
+  54 | 
+  55 | def prices(db, settings, times):
+  56 |     rows = db.execute(
+  57 |         'SELECT code,ended,close FROM bars WHERE provider IN (?,?) AND ended IN ('
+  58 |         + ','.join('?' for _ in times) + ') ORDER BY provider=?',
+  59 |         (settings.provider, settings.fallback_provider, *times, settings.provider))
+  60 |     return {(c,t):float(p) for c,t,p in rows if p and p>0 and math.isfinite(p)}
+  61 | 
+  62 | 
+  63 | def clean(value, size):
+  64 |     value = re.sub(r'https?://\S+', '', ' '.join(str(value).split()))
+  65 |     return value if len(value)<=size else value[:size-1]+'…'
+  66 | 
+  67 | 
+  68 | def history_line(broad, count):
+  69 |     n,w,mid = broad['groups'][count]
+  70 |     if n < MIN_SAMPLE:
+  71 |         return f'历史同类仅 {n} 天，样本偏少，暂不比较。'
+  72 |     base = broad['baseline'][2]
+  73 |     return (f'过去三只中同样有 {count} 只下跌的 {n} 天，次日 510300 上涨 {w} 次，'
+  74 |             f'涨跌中位数 {mid:+.2f}%（全部可比日 {base:+.2f}%）。')
+  75 | 
+  76 | 
+  77 | def focus_line(packet):
+  78 |     f = packet['focus']
+  79 |     r = f['rates'][-1]
+  80 |     stamp = packet['day'][5:]
+  81 |     if r is None or not f['last']:
+  82 |         return f'{stamp} 设备份额或价格缺数，暂停判断。'
+  83 |     if r == 0:
+  84 |         return f'{stamp} 设备份额变化接近零。'
+  85 |     price = {'+':'上涨', '-':'下跌', '=':'持平'}[f['last'][0]]
+  86 |     text = f'{stamp} 设备{price}，份额 {r:+.2f}%。'
+  87 |     trial = f['study'][0]
+  88 |     if trial['now'] is True:
+  89 |         (n,w,m), (k,_,base) = trial['trials'][0]
+  90 |         text += '连续两天下跌扩份。'
+  91 |         if min(n,k) < MIN_SAMPLE:
+  92 |             text += f'次日收盘起算 5 日，去重后同类 {n} 次、对照 {k} 次，样本有限。'
+  93 |         else:
+  94 |             text += f'同类 {n} 次，次日收盘起 5 日中位 {m:+.2f}%，其余下跌扩份日 {base:+.2f}%。'
+  95 |     return text
+  96 | 
+  97 | 
+  98 | def evidence(content, packet, day):
+  99 |     lines = content.splitlines()
+ 100 |     events = []
+ 101 |     if '机构披露' in lines:
+ 102 |         for line in lines[lines.index('机构披露')+1:]:
+ 103 |             if not line:
+ 104 |                 break
+ 105 |             if line.startswith('• '):
+ 106 |                 events.append(clean(line[2:],54))
+ 107 |     if events:
+ 108 |         title = '历史披露回顾' if '历史回顾（回溯最近' in content else '机构披露'
+ 109 |         return f'{title} {len(events)} 条，'+'、'.join(events[:2])+'。披露日与操作日可能不同。'
+ 110 |     if packet and (policy:=packet.get('policy')):
+ 111 |         delta=(day-date.fromisoformat(policy['day'])).days
+ 112 |         if 0<=delta<=14 and policy['day']<=packet['day']:
+ 113 |             return (f"政策跟踪 {policy['day'][5:]} · {clean(policy['stage'],10)}｜"
+ 114 |                     f"{clean(policy['title'],32)}。留意后续执行公告。")
+ 115 |     return '跟踪央行工具操作和汇金正式披露，成交放大无法确认买方。'
+ 116 | 
+ 117 | 
+ 118 | def view(db, settings, day, slot, history, content, packet):
+ 119 |     morning = slot == PREMARKET
+ 120 |     closing = slot == CLOSE
+ 121 |     quote_day = history[0] if morning else day
+ 122 |     baseline = history[1:] if morning else history
+ 123 |     cutoff = at(day,slot)
+ 124 |     last = max(t for t in session_ends(quote_day) if t<=cutoff).isoformat()
+ 125 |     times = [at(d,CLOSE).isoformat() for d in baseline[:6]]
+ 126 |     table = prices(db, settings, [last,*times])
+ 127 | 
+ 128 |     def change(code, pos=0):
+ 129 |         a = table.get((code,last))
+ 130 |         b = table.get((code,times[pos])) if pos<len(times) else None
+ 131 |         if not a or not b or (pos==0 and abs(a/b-1)>.21):
+ 132 |             return None
+ 133 |         return (a/b-1)*100
+ 134 | 
+ 135 |     def fmt(value):
+ 136 |         return '待补' if value is None else f'{value:+.2f}%'
+ 137 | 
+ 138 |     moves = [change(c) for c in BROAD]
+ 139 |     down = sum(v is not None and v<0 for v in moves)
+ 140 |     complete = all(x is not None for x in moves)
+ 141 |     target = following(db,settings,day) if closing else day
+ 142 |     label = '下个交易日' if closing else '今日盘前' if morning else '盘中观察'
+ 143 |     target_text = f'{target:%m-%d} 周{"一二三四五六日"[target.weekday()]}' if target else '日历待核'
+ 144 |     out=[f'{HEADER}{label} · {target_text}',
+ 145 |          f'{quote_day:%m-%d} {last[11:16]} 较前收｜宽基 ETF',
+ 146 |          '300 '+fmt(moves[0])+'　500 '+fmt(moves[1])+'　1000 '+fmt(moves[2])]
+ 147 |     if not complete:
+ 148 |         out.append('宽基数据未齐，暂不判断市场方向。')
+ 149 |     elif down==3:
+ 150 |         out.append('三只齐跌，先看回升能否从个别方向扩散。')
+ 151 |     elif moves[0]>0 and all(v<0 for v in moves[1:]):
+ 152 |         out.append('大盘走强，中小盘仍弱。只看沪深300会高估修复范围。')
+ 153 |     elif all(v>0 for v in moves):
+ 154 |         out.append('三只齐涨，留意尾盘或下一个交易日能否守住涨幅。')
+ 155 |     else:
+ 156 |         out.append('宽基走势分化，观察中小盘能否和大盘同向走强。' if down else
+ 157 |                    '三只均未下跌，留意上涨能否持续。')
+ 158 |     out += ['', '【科技】半导体设备 588170 '+fmt(change(FOCUS))+'，人工智能 515980 '+fmt(change(AI))]
+ 159 |     if closing or morning:
+ 160 |         if packet:
+ 161 |             if packet['day'] == str(quote_day):
+ 162 |                 out.append(focus_line(packet))
+ 163 |             else:
+ 164 |                 out.append(f"{quote_day:%m-%d} 份额尚未核齐，最近快照为 {packet['day'][5:]}，暂停价份判断。")
+ 165 |         else:
+ 166 |             out.append(f'{quote_day:%m-%d} 份额快照未就绪，不能据成交量推断净申购。')
+ 167 |         out.extend(['','【历史参照】'])
+ 168 |         if complete and packet:
+ 169 |             out.append(history_line(packet['broad'],down))
+ 170 |             out.append(f"样本从 {packet['start'][:7]} 起，历史频率不代表明日概率。")
+ 171 |         else:
+ 172 |             out.append('较 5 个交易日前，设备 '+fmt(change(FOCUS,4))+'，AI '+fmt(change(AI,4))+'。同类统计待补。')
+ 173 |     else:
+ 174 |         spike = next((s[2:] for s in content.splitlines()
+ 175 |                       if s.startswith('• ') and '历史同期' in s and '倍' in s),None)
+ 176 |         if spike:
+ 177 |             out.append('本时段放量｜'+clean(spike,75))
+ 178 |         out.append('放量只表示交易活跃，份额需等交易所披露。')
+ 179 |     out+=['','【核对事项】']
+ 180 |     if complete:
+ 181 |         out.append('① 看 500、1000 能否同时收涨。仅 300 走强，仍属局部修复。'
+ 182 |                    if down else '① 看三只宽基能否同步收涨。若转为普跌，修复未能持续。')
+ 183 |     else:
+ 184 |         out.append('① 等三只宽基行情补齐，再核对强弱。')
+ 185 |     level = table.get((FOCUS,last))
+ 186 |     if closing or morning:
+ 187 |         if level:
+ 188 |             out.append(f'② 看设备能否收在 {level:.3f} 以上。份额变化以交易所披露为准。')
+ 189 |         else:
+ 190 |             out.append('② 等设备收盘价补齐，再与前一交易日比较。')
+ 191 |     else:
+ 192 |         out.append('② 收盘核对设备与 AI 能否同步走强，减少盘中冲高的干扰。')
+ 193 |     if closing or morning or '机构披露\n• ' in content:
+ 194 |         out.append(evidence(content,packet,day))
+ 195 |     if closing or morning:
+ 196 |         out.append('ETF 份额无法识别买方。')
+ 197 |     if morning:
+ 198 |         south = next((s for s in content.splitlines() if '南向合计' in s),None)
+ 199 |         if south:
+ 200 |             out.append('港股通 · '+clean(south,60))
+ 201 |     notes=[]
+ 202 |     if '公告覆盖受限' in content:
+ 203 |         notes.append('公告覆盖不全')
+ 204 |     if any(x in content for x in ('行情采集异常','行情缺失时段数','窗口末线暂缺','本窗口缺少')):
+ 205 |         notes.append('部分行情缺失')
+ 206 |     if '行情含备用源' in content:
+ 207 |         notes.append('含备用源')
+ 208 |     if notes:
+ 209 |         out.append('⚠ '+'，'.join(notes))
+ 210 |     return '\n'.join(out)
+ 211 | 
+ 212 | 
+ 213 | def attach(db, settings, day, slot, history, content):
+ 214 |     """Freeze at creation. A retry must never regenerate a message with later data."""
+ 215 |     try:
+ 216 |         if not history or content.startswith(HEADER):
+ 217 |             return content
+ 218 |         packet = read_packet(settings.db_path.with_name(FILE), at(day,slot),
+ 219 |                              [history[0]] if slot==PREMARKET else [day,history[0]])
+ 220 |         brief = view(db,settings,day,slot,history,content,packet)
+ 221 |         return brief+DIVIDER+content
+ 222 |     except Exception as exc:
+ 223 |         LOG.warning('观潮简读生成失败，保留原简报 (%s)', type(exc).__name__)
+ 224 |         return content
+ 225 | 
+ 226 | 
+ 227 | def extract(content):
+ 228 |     head,sep,_ = content.partition(DIVIDER)
+ 229 |     return head if sep and head.startswith(HEADER) else None
+
+—— tests/test_cloud_collect.py ——
+   1 | import unittest
+   2 | from unittest.mock import Mock, patch
+   3 | 
+   4 | import requests
+   5 | 
+   6 | from tools import cloud_collect
+   7 | 
+   8 | 
+   9 | class CloudCollectTests(unittest.TestCase):
+  10 |     @patch('tools.cloud_collect.time.sleep')
+  11 |     def test_retry_transient_errors_only(self, sleep):
+  12 |         fetch = Mock(side_effect=[requests.Timeout(),requests.ConnectionError(),42])
+  13 |         fetch.__name__ = 'sample'
+  14 |         self.assertEqual(cloud_collect.retry(fetch)('ETF'),42)
+  15 |         self.assertEqual(fetch.call_count,3)
+  16 |         self.assertEqual(sleep.call_count,2)
+  17 |         fetch.side_effect = ValueError('invalid data')
+  18 |         with self.assertRaises(ValueError):
+  19 |             cloud_collect.retry(fetch)('ETF')
+  20 |         self.assertEqual(fetch.call_count,4)
+  21 | 
+  22 |     @patch('tools.cloud_collect.history.update')
+  23 |     @patch('tools.cloud_collect.guanchao_daily.refresh')
+  24 |     def test_modes_and_failure(self, daily, update):
+  25 |         cloud_collect.collect('previous')
+  26 |         update.assert_called_once_with(previous=True)
+  27 |         cloud_collect.collect('update')
+  28 |         update.assert_called_with(previous=False)
+  29 |         daily.side_effect = requests.Timeout()
+  30 |         with self.assertRaises(requests.Timeout):
+  31 |             cloud_collect.collect('previous')
+  32 |         self.assertEqual(update.call_count,2)
+
+—— tests/test_outlook.py ——
+  41 | class BriefTests(unittest.TestCase):
+  42 |     def setUp(self):
+  43 |         temp=tempfile.TemporaryDirectory()
+  44 |         self.addCleanup(temp.cleanup)
+  45 |         self.root=Path(temp.name)
+  46 |         self.settings=Settings.load('monitor.toml',str(self.root/'db'))
+  47 |         self.db=sqlite3.connect(':memory:')
+  48 |         self.addCleanup(self.db.close)
+  49 |         self.db.executescript('CREATE TABLE bars(provider,code,ended,close); CREATE TABLE trade_days(day);')
+  50 |         self.day=date(2026,12,18)
+  51 |         self.hist=[self.day-timedelta(days=i) for i in (1,2,3,4,7,8)]
+  52 |         for d in [self.day,*self.hist]:
+  53 |             for c in (*BROAD,'588170','515980'):
+  54 |                 self.db.execute('INSERT INTO bars VALUES(?,?,?,?)',('sina',c,at(d,'15:00').isoformat(),100))
+  55 |         self.raw='机构披露\n公告覆盖受限｜来源\n\n南向资金（港股通）\n数据日 12-17｜南向合计 +1 亿港元\n私人细节'
+  56 | 
+  57 |     def test_missing_and_previous_snapshot_do_not_imply_inflows(self):
+  58 |         def render(slot, packet=None):
+  59 |             return outlook.view(self.db,self.settings,self.day,slot,self.hist,self.raw,packet)
+  60 | 
+  61 |         for slot, stamp in [('09:00','12-17'), ('15:00','12-18')]:
+  62 |             brief = render(slot)
+  63 |             self.assertIn(stamp+' 份额快照未就绪',brief)
+  64 |             self.assertNotIn('扩份仍跌',brief)
+  65 |             self.assertIn('② 看设备能否收在 100.000',brief)
+  66 | 
+  67 |         packet = dict(day='2026-12-17',start='2021-12-13',
+  68 |                       broad=dict(groups=[[0,0,None]]*4),
+  69 |                       focus=dict(rates=[1],last='-',study=[dict(now=False)]))
+  70 |         self.assertIn('12-17 设备下跌，份额 +1.00%',render('09:00',packet))
+  71 |         close = render('15:00',packet)
+  72 |         self.assertIn('12-18 份额尚未核齐，最近快照为 12-17',close)
+  73 |         self.assertNotIn('设备下跌',close)
+  74 |         packet['focus']['rates'] = [None]
+  75 |         self.assertIn('暂停判断',render('09:00',packet))
+  76 |         self.db.execute("DELETE FROM bars WHERE code='588170'")
+  77 |         self.assertIn('② 等设备收盘价补齐',render('15:00'))

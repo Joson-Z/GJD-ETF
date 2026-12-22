@@ -1,0 +1,11 @@
+[Unit]
+Description=Guanchao morning catch-up and evening refresh
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 Asia/Shanghai
+OnCalendar=*-*-* 20:30:00 Asia/Shanghai
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

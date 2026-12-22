@@ -158,11 +158,12 @@ def view(db, settings, day, slot, history, content, packet):
     out += ['', '【科技】半导体设备 588170 '+fmt(change(FOCUS))+'，人工智能 515980 '+fmt(change(AI))]
     if closing or morning:
         if packet:
-            out.append(focus_line(packet))
-            if packet['day'] != str(quote_day):
-                out.append(f'{quote_day:%m-%d} 份额尚未核齐。')
+            if packet['day'] == str(quote_day):
+                out.append(focus_line(packet))
+            else:
+                out.append(f"{quote_day:%m-%d} 份额尚未核齐，最近快照为 {packet['day'][5:]}，暂停价份判断。")
         else:
-            out.append('近期份额快照未就绪，不能据成交量推断净申购。')
+            out.append(f'{quote_day:%m-%d} 份额快照未就绪，不能据成交量推断净申购。')
         out.extend(['','【历史参照】'])
         if complete and packet:
             out.append(history_line(packet['broad'],down))
@@ -182,9 +183,12 @@ def view(db, settings, day, slot, history, content, packet):
     else:
         out.append('① 等三只宽基行情补齐，再核对强弱。')
     level = table.get((FOCUS,last))
-    if level and (closing or morning):
-        out.append(f'② 设备能否收在 {level:.3f} 以上？扩份仍跌，说明申购与价格修复未同步。')
-    elif not (closing or morning):
+    if closing or morning:
+        if level:
+            out.append(f'② 看设备能否收在 {level:.3f} 以上。份额变化以交易所披露为准。')
+        else:
+            out.append('② 等设备收盘价补齐，再与前一交易日比较。')
+    else:
         out.append('② 收盘核对设备与 AI 能否同步走强，减少盘中冲高的干扰。')
     if closing or morning or '机构披露\n• ' in content:
         out.append(evidence(content,packet,day))

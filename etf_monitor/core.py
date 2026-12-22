@@ -213,5 +213,8 @@ def environment_file(filename: str = ".env") -> None:
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         key, separator, value = line.strip().partition("=")
         if separator and key in {"MONITOR_MODE", "PUSH_CHANNEL", "PUSHPLUS_TOKEN", "PUSHPLUS_SECRET_KEY",
-                                 "QQ_APP_ID", "QQ_APP_SECRET", "QQ_ALLOW_URLS"}:
+                                 "QQ_APP_ID", "QQ_APP_SECRET", "QQ_ALLOW_URLS", "QQ_DASHBOARD_LINK",
+                                 "ALERT_ENABLED", "ALERT_PUSH_MODE", "ALERT_POLL_SECONDS", "ALERT_TTL_SECONDS",
+                                 "ALERT_MAX_ATTEMPTS", "ALERT_QUOTE_PROVIDER", "ALERT_API_BIND",
+                                 "ALERT_PROXY_TOKEN", "ALERT_ALLOWED_ORIGINS"}:
             os.environ.setdefault(key, value.strip().strip("\"'"))

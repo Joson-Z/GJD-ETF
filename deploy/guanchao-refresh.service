@@ -1,0 +1,17 @@
+[Unit]
+Description=Collect and validate Guanchao market data
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+StartLimitIntervalSec=4h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/guanchao-worker
+ExecStart=/usr/bin/python3 -u refresh.py
+TimeoutStartSec=30min
+Restart=on-failure
+RestartSec=10min
+UMask=0077

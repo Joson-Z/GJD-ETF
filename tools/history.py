@@ -171,14 +171,8 @@ def crosscheck(db):
 
 def check_latest(db, end):
     """Avoid reporting success when all daily requests returned stale data."""
-    from etf_monitor.calendar import official_days
-    closed = official_days()
-    day = date.fromisoformat(end)
-    while day.year in closed and (day.weekday() >= 5 or day in closed[day.year]):
-        day -= timedelta(days=1)
-    if day.year not in closed:
-        raise RuntimeError(f"交易日历未覆盖 {day.year}，请核对日期")
-    latest = str(day)
+    from etf_monitor.calendar import archive_session
+    latest = str(archive_session(date.fromisoformat(end)))
     quotes = {r[0] for r in db.execute("select symbol from daily where day=?", (latest,))}
     shares = {r[0] for r in db.execute("select code from units where day=?", (latest,))}
     missing = set(SYMBOLS.values()) - quotes
@@ -190,12 +184,34 @@ def check_latest(db, end):
     return latest
 
 
-def update(previous=False):
+def repair_session(db, day):
+    """Retry only missing rows of a known session after a partial batch response."""
+    symbols = set(SYMBOLS.values()) | {('sh' if c.startswith('5') else 'sz')+c for c in codes}
+    missing = symbols - {s for s, in db.execute('select symbol from daily where day=? and close>0',(day,))}
+    for symbol in sorted(missing):
+        rows = [row for row in safe((daily,symbol)) if row[:2] == (symbol,day)]
+        with db:
+            db.executemany('INSERT OR REPLACE INTO daily VALUES(?,?,?,?,?,?,?)',rows)
+    absent = codes - {c for c, in db.execute('select code from units where day=?',(day,))}
+    if missing or absent:
+        print('单日补采',day,'行情',sorted(missing),'份额',sorted(absent),flush=True)
+    for market, job in [('5',(sh,day)), ('1',(sz,(day,day)))]:
+        wanted = {c for c in absent if c.startswith(market)}
+        if wanted:
+            rows = [row for row in safe(job) if row[0] in wanted and row[1] == day]
+            with db:
+                db.executemany('INSERT OR IGNORE INTO units VALUES(?,?,?)',rows)
+
+
+def update(previous=False, end_day=None):
     global START, END, INCREMENTAL
     from etf_monitor.core import local_now
     from tools.trends import build
     now = local_now()
-    END = str(now.date() if now.hour>=16 and not previous else now.date()-timedelta(days=1))
+    cutoff = now.date() if now.hour>=16 and not previous else now.date()-timedelta(days=1)
+    if end_day and date.fromisoformat(end_day) > cutoff:
+        raise ValueError('采集目标超过可用日期')
+    END = end_day or str(cutoff)
     db=sqlite3.connect(ROOT/'data/history.sqlite')
     latest=db.execute("select max(day) from daily where symbol='sh000300'").fetchone()[0]
     if latest > END:
@@ -204,6 +220,8 @@ def update(previous=False):
     INCREMENTAL=(date.fromisoformat(END)-date.fromisoformat(START)).days<85
     for mode in ('daily','sh','sz','policy'):
         main(mode)
+    if end_day:
+        repair_session(db,end_day)
     missing=db.execute("""select count(*) from daily d where day>=? and symbol not like 'sh0%'
         and not exists(select 1 from units u where u.day=d.day and u.code=substr(d.symbol,3))""",(START,)).fetchone()[0]
     print('through',db.execute("select max(day) from daily where symbol='sh000300'").fetchone()[0], 'missing shares',missing)
@@ -215,6 +233,9 @@ def update(previous=False):
     from tools.unit_nav import SAMPLES
     missing_nav = {s['code'] for s in SAMPLES} - {r[0] for r in db.execute(
         'SELECT code FROM unit_nav WHERE day=? AND nav>0',(day,))}
+    print('coverage',day,'daily',len(expected)+len(SYMBOLS)-len(absent),
+          'units',db.execute('select count(*) from units where day=?',(day,)).fetchone()[0],
+          'nav',len(SAMPLES)-len(missing_nav),flush=True)
     db.close()
     if absent or missing or missing_nav:
         raise RuntimeError(f"{day} 日线缺失 {sorted(absent)}，份额缺失 {missing} 条，净值未到 {sorted(missing_nav)}，保留原页面")

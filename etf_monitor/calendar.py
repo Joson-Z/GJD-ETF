@@ -30,6 +30,19 @@ def official_days() -> dict[int, set[date]]:
     return years
 
 
+def archive_session(day: date, *, warn=False) -> date:
+    """Return the last confirmed session on or before day. Never guess a holiday."""
+    closed = official_days()
+    limit = date(max(closed), 12, 31)
+    if warn and day >= limit - timedelta(days=30):
+        LOG.warning("交易日历仅覆盖至 %s，请核对下一年度交易所公告", limit)
+    while day.year in closed:
+        if day.weekday() < 5 and day not in closed[day.year]:
+            return day
+        day -= ONE_DAY
+    raise CalendarUnavailable(f"交易日历未覆盖 {day.year}，保留上次完整版本")
+
+
 class TradingCalendar:
     def __init__(self, db, settings: Settings):
         self.db = db

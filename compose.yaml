@@ -12,6 +12,15 @@ services:
       QQ_ALLOW_URLS: ${QQ_ALLOW_URLS:-0}
       QQ_DASHBOARD_LINK: ${QQ_DASHBOARD_LINK:-0}
       TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
+      ALERT_ENABLED: ${ALERT_ENABLED:-0}
+      ALERT_PUSH_MODE: ${ALERT_PUSH_MODE:-record}
+      ALERT_POLL_SECONDS: ${ALERT_POLL_SECONDS:-10}
+      ALERT_QUOTE_PROVIDER: ${ALERT_QUOTE_PROVIDER:-tencent,sina}
+      ALERT_API_BIND: ${ALERT_API_BIND:-}
+      ALERT_PROXY_TOKEN: ${ALERT_PROXY_TOKEN:-}
+      ALERT_ALLOWED_ORIGINS: ${ALERT_ALLOWED_ORIGINS:-https://tt-insight.com}
+    ports:
+      - "127.0.0.1:8788:8788"
     volumes:
       - monitor-data:/data
       - ./monitor.toml:/app/monitor.toml:ro

@@ -5,12 +5,13 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import followup, market, nav, notices, policy, push, qq, report, rolling_units, southbound
+from . import alerts, alerts_api, followup, market, nav, notices, policy, push, qq, quotes, report, rolling_units, southbound
 from .watch import watch_lines
 from .calendar import CalendarUnavailable, TradingCalendar
 from .core import (CLOSE, PREMARKET, REPORT_WINDOWS, WINDOWS, Settings, at, connect, environment_file,
@@ -149,6 +150,49 @@ def serve(db, settings: Settings) -> None:
             client.recipient()
     if client and channel == "pushplus" and not client.secret_key:
         LOG.warning("微信发送已开启，回执查询等候 PUSHPLUS_SECRET_KEY")
+
+    alert_cfg = alerts.AlertConfig.from_env()
+    alert_stop = threading.Event()
+    alert_api_server = None
+    alert_delivery_mode = (
+        "qq" if (mode == "push" and channel == "qq" and alert_cfg.push_mode == "push") else "record"
+    )
+    alert_qq_client = qq.QQBot.from_env(settings.db_path) if (channel == "qq" and alert_delivery_mode == "qq") else None
+
+    def _qq_bound() -> bool:
+        try:
+            bot = alert_qq_client or qq.QQBot.from_env(settings.db_path)
+            bot.recipient()
+            return True
+        except Exception:
+            return False
+
+    alert_provider = quotes.make_quote_provider(alert_cfg.quote_provider) if (alert_cfg.enabled or alert_cfg.api_bind) else None
+    if alert_cfg.api_bind and alert_provider is not None:
+        if not alert_cfg.proxy_token:
+            LOG.warning("ALERT_PROXY_TOKEN 未配置，价格预警 API 将拒绝所有请求")
+        api_ctx = alerts_api.AlertsAPIContext(
+            settings,
+            alert_cfg,
+            alert_provider,
+            qq_bound_fn=_qq_bound,
+            delivery_mode=alert_delivery_mode,
+        )
+        alert_api_server, _ = alerts_api.start_api_server(api_ctx)
+    if alert_cfg.enabled and alert_provider is not None:
+        threading.Thread(
+            target=alerts.run_alert_loop,
+            args=(settings, alert_cfg),
+            kwargs={
+                "delivery_mode": alert_delivery_mode,
+                "sender_factory": (lambda: alert_qq_client) if alert_qq_client is not None else None,
+                "stop_event": alert_stop,
+                "provider": alert_provider,
+            },
+            name="price-alerts",
+            daemon=True,
+        ).start()
+
     provider = market.make_provider(settings.provider)
     fallback = market.make_provider(settings.fallback_provider) if settings.fallback_provider else None
     LOG.info("监测已启动｜%s｜%d 只 ETF｜%s", mode, len(settings.codes), "、".join(WINDOWS))
@@ -227,6 +271,9 @@ def serve(db, settings: Settings) -> None:
                 time.sleep(15)
             time.sleep(2 if is_open and any(abs(now - at(day, slot)) <= PREFETCH_LEAD
                                              for slot in WINDOWS) else 10)
+    alert_stop.set()
+    if alert_api_server is not None:
+        alert_api_server.shutdown()
 
 
 def preview(db, settings: Settings, day: date, slots: list[str], fetch_market: bool,
@@ -333,6 +380,7 @@ def options() -> argparse.Namespace:
                            help="仅在已人工核实未知状态的消息未送达时使用")
     holding = commands.add_parser("import-holdings", help="导入基金定期报告中的已核验期末持仓")
     holding.add_argument("file")
+    commands.add_parser("alert-status", help="查看价格预警规则与最近触发记录")
     return parser.parse_args()
 
 
@@ -418,6 +466,13 @@ def main() -> int:
                     print("｜".join(str(value) for value in row if value is not None))
                 if not rows:
                     print("暂无发送记录")
+            elif args.command == "alert-status":
+                rules, events = alerts.list_rules_and_events(db)
+                print(f"预警规则 {len(rules)} 条，最近事件 {len(events)} 条")
+                for rule in rules:
+                    print(f"RULE #{rule['id']} {rule['code']} {rule['name']}｜{rule['condition_text']}｜{rule['frequency_text']}｜{rule['display_status']}")
+                for ev in events[:10]:
+                    print(f"EVENT #{ev['id']} {ev['code']} {ev['quote_price']} ({ev['quote_time']})｜{ev['state_label']}｜{ev['detail'] or ''}")
     except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error) as exc:
         LOG.error("%s", exc)
         return 1

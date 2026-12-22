@@ -54,6 +54,28 @@ class BriefTests(unittest.TestCase):
                 self.db.execute('INSERT INTO bars VALUES(?,?,?,?)',('sina',c,at(d,'15:00').isoformat(),100))
         self.raw='机构披露\n公告覆盖受限｜来源\n\n南向资金（港股通）\n数据日 12-17｜南向合计 +1 亿港元\n私人细节'
 
+    def test_missing_and_previous_snapshot_do_not_imply_inflows(self):
+        def render(slot, packet=None):
+            return outlook.view(self.db,self.settings,self.day,slot,self.hist,self.raw,packet)
+
+        for slot, stamp in [('09:00','12-17'), ('15:00','12-18')]:
+            brief = render(slot)
+            self.assertIn(stamp+' 份额快照未就绪',brief)
+            self.assertNotIn('扩份仍跌',brief)
+            self.assertIn('② 看设备能否收在 100.000',brief)
+
+        packet = dict(day='2026-12-17',start='2021-12-13',
+                      broad=dict(groups=[[0,0,None]]*4),
+                      focus=dict(rates=[1],last='-',study=[dict(now=False)]))
+        self.assertIn('12-17 设备下跌，份额 +1.00%',render('09:00',packet))
+        close = render('15:00',packet)
+        self.assertIn('12-18 份额尚未核齐，最近快照为 12-17',close)
+        self.assertNotIn('设备下跌',close)
+        packet['focus']['rates'] = [None]
+        self.assertIn('暂停判断',render('09:00',packet))
+        self.db.execute("DELETE FROM bars WHERE code='588170'")
+        self.assertIn('② 等设备收盘价补齐',render('15:00'))
+
     def test_replay_qq_keeps_full_archive_and_does_not_resend_details(self):
         bot=qq.QQBot('123','fixture',self.root/'unused')
         for slot in WINDOWS:

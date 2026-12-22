@@ -31,7 +31,13 @@ nav{border-top:1px solid #dfe8e5;padding-bottom:env(safe-area-inset-bottom)}
 .pick{display:grid;gap:8px;margin:8px 0}.pick select{width:100%;min-width:0;border:1px solid #c7ddd8;color:#123d38;border-radius:10px;background:#f6faf9;padding:10px;font-size:16px}
 .brief{border-left:4px solid #18826f}.brief .line{font-size:14px;flex-wrap:wrap}
 @media(max-width:380px){.hero strong{font-size:26px}.hero{padding:14px}.hero footer small{font-size:10px}}
-details{border-top:1px solid #e2eeea;margin-top:8px}summary{padding:12px 0;cursor:pointer;font-weight:600}details .row{grid-template-columns:42px 1fr 1fr;font-size:13px}#watch h3{margin-top:15px}</style>
+details{border-top:1px solid #e2eeea;margin-top:8px}summary{padding:12px 0;cursor:pointer;font-weight:600}details .row{grid-template-columns:42px 1fr 1fr;font-size:13px}#watch h3{margin-top:15px}
+.alert-form{display:grid;gap:10px;margin-top:10px}.alert-form input,.alert-form select{width:100%;border:1px solid #c7ddd8;border-radius:10px;padding:10px;font-size:15px;background:#f8fbfa;color:#123d38}
+.alert-inline{display:grid;grid-template-columns:1fr auto;gap:8px}.alert-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.btn-pri{background:#124b46;color:white;border-radius:10px;padding:0 14px;font-size:14px;font-weight:600}.btn-sec{background:#e9f3f0;color:#124b46;border-radius:10px;padding:0 12px;font-size:13px}.btn-del{background:#fdeceb;color:#9d2d1f;border-radius:10px;padding:0 12px;font-size:13px}
+.alert-form :disabled,.alert-actions :disabled{opacity:.48;cursor:not-allowed}
+.alert-warn{background:#fff4e2;color:#734000;border-radius:10px;padding:10px 12px;font-size:13px;margin:8px 0}.alert-err{background:#fdeceb;color:#9d2d1f;border-radius:10px;padding:10px 12px;font-size:13px;margin:8px 0}
+.alert-item{border-top:1px solid #e7efeb;padding:12px 0}.pill{display:inline-block;font-size:12px;border-radius:99px;padding:2px 9px;background:#e6f3ef;color:#146658;font-weight:600}.pill.warn{background:#fff0d6;color:#7a4400}.pill.muted{background:#edf1f0;color:#526966}</style>
 <div id="shell"><header><div id="bar"></div></header><div id="view"><div id="update-warning" role="status" hidden style="background:#fff0d6;color:#6d3900;padding:12px 16px;font-size:14px"></div><main></main></div><div id="detail" hidden></div><nav><div class="tabs"></div></nav></div>
 <script>
 const B=@BUNDLE;
@@ -239,7 +245,7 @@ function watchPanel(){
    body+='<small>截至 '+D+' · 离场后 '+(rows.length-1)+' 个交易日</small><strong>'+color(ret,'%')+'</strong>　'+first[0].toFixed(3)+' → '+last[0].toFixed(3)+chart(prices,false)+
    '<p>相对离场价最大跌幅 '+Math.abs(low).toFixed(2)+'%</p><div class="line">成交量变化 '+color(volume,'%')+'</div><div class="line">总份额变化 '+color(shares,'%')+'</div>';
   }
-  body+=signals(watchCode);body+='<small>比较首尾两天，按未复权收盘价计算。分红、拆分可能影响结果。场内价格不能代替联接基金赎回净值，份额变化无法识别买方。</small>';
+  body+=signals(watchCode);body+='<a class="link" href="#0/alerts/'+watchCode+'"><div><b>为 '+watchCode+' 设置价格预警</b><small>云端每 10 秒盯盘 · 到价 QQ 单聊提醒</small></div></a>';body+='<small>比较首尾两天，按未复权收盘价计算。分红、拆分可能影响结果。场内价格不能代替联接基金赎回净值，份额变化无法识别买方。</small>';
  }
  return '<div id="watch">'+card('离场后观察',body)+'</div>';
 }
@@ -259,7 +265,8 @@ function home(){
  const note=aligned.length?aligned.join('、')+' 下跌时出现净申购':'暂无下跌伴随净申购的完整记录';
  const hero='<div class="hero"><div class="line" style="border:0;padding:0"><span class="eyebrow">资金观察</span><small>'+D+'</small></div><h1>'+lead+'</h1><div class="pulse"><div><small>当日估算净申购</small><strong>'+num(net)+'</strong><small>亿元 · 7 只固定样本</small></div><div><small>近 20 日 · 橙入绿出</small>'+chart(days20,true)+'</div></div><a href="#2" class="line"><span>'+note+'</span><span>›</span></a></div>';
  const funds=card('指数与资金 · '+D,table()+'<small>金额由份额变化与净值估算。无法确认申购者。</small><a class="link" href="#2">查看申购持续性</a><a class="link" href="#3">离场后观察 · 选择 ETF</a>');
- return (B.daily>D?brief()+hero:hero+brief())+grid(nextSession()+pressure()+funds,support()+card('政策与公开材料 · '+(policy[0]?.day||'待更新'),policy.slice(0,2).map(news).join('')+'<a class="link" href="#1">全部政策与工具</a>')+card('研究进展',link('matched','集中申购有何不同？','R003 · 仅历史探索，未启用前瞻信号')+links(['research'])));
+ const alertsCard=card('价格预警','<small>沪深场内 ETF 与 A 股个股 · 云端自动盯盘 · QQ 机器人「追追」单聊提醒</small><a class="link" href="#0/alerts"><div><b>管理我的价格预警</b><small>设置目标价、查看生效状态与触发记录</small></div></a>');
+ return (B.daily>D?brief()+hero:hero+brief())+grid(alertsCard+nextSession()+pressure()+funds,support()+card('政策与公开材料 · '+(policy[0]?.day||'待更新'),policy.slice(0,2).map(news).join('')+'<a class="link" href="#1">全部政策与工具</a>')+card('研究进展',link('matched','集中申购有何不同？','R003 · 仅历史探索，未启用前瞻信号')+links(['research'])));
 }
 function renderTab(){
  const v=B.series[selected];
@@ -272,6 +279,115 @@ function renderTab(){
 </script>
 <script>
 const bridge='<style>html{overflow-wrap:anywhere}svg{max-width:100%}body{max-width:min(100%,740px)}select{max-width:100%}</style><script>document.addEventListener("click",function(e){const a=e.target.closest("a");if(!a)return;const h=a.getAttribute("href");if(!h||h.startsWith("#"))return;if(/^https?:/i.test(h)){a.target="_blank";a.rel="noopener noreferrer";return}e.preventDefault();parent.postMessage({route:h},"*")});<\/script>';
+let alertState={loaded:false,loading:false,error:'',notice:'',service:null,rules:[],events:[],lookup:null,suggestion:null,editingId:null,form:{code:'',direction:'lte',target_price:'',frequency:'daily',expires_on:'',note:''}};
+const isOnlineAlerts=()=>location.protocol==='https:'||location.protocol==='http:';
+async function alertReq(path,opts={}){
+ const headers=Object.assign({'Accept':'application/json'},opts.headers||{});
+ if(opts.method&&opts.method!=='GET'){headers['Content-Type']='application/json';headers['X-Guanchao-Action']='1';}
+ const res=await fetch('./api/alerts'+path,{credentials:'same-origin',cache:'no-store',...opts,headers});
+ const data=await res.json().catch(()=>({error:'服务返回异常'}));
+ if(!res.ok){const e=new Error(data.error||'请求失败 ('+res.status+')');e.data=data;throw e;}
+ return data;
+}
+async function loadAlerts(prefillCode){
+ if(!isOnlineAlerts()){alertState.loaded=true;alertState.service=null;alertState.error='离线快照不支持云端预警，请在线上观潮页面管理。';renderAlerts();return;}
+ alertState.loading=true;alertState.error='';renderAlerts();
+ try{
+  const data=await alertReq('');
+  alertState.service=data.service;alertState.rules=data.rules||[];alertState.events=data.events||[];alertState.loaded=true;
+ }catch(err){
+  alertState.service=null;alertState.error='无法连接云端预警服务（'+err.message+'）。服务离线时不会发送 QQ 提醒。';
+ }finally{alertState.loading=false;}
+ if(prefillCode&&/^[0-9]{6}$/.test(prefillCode)){alertState.form.code=prefillCode;await lookupAlertCode(prefillCode);}else renderAlerts();
+}
+async function lookupAlertCode(code){
+ const c=String(code||'').trim();alertState.form.code=c;alertState.lookup=null;alertState.suggestion=null;alertState.error='';
+ if(!/^[0-9]{6}$/.test(c)){alertState.error='请输入 6 位证券代码';renderAlerts();return;}
+ try{
+  const data=await alertReq('/lookup?code='+encodeURIComponent(c));
+  alertState.lookup=data.security;
+ }catch(err){
+  alertState.error=err.message;alertState.suggestion=err.data?.suggestion||null;
+ }
+ renderAlerts();
+}
+function checkPrecision(raw,decimals){
+ const s=String(raw||'').trim();if(!s)return '请输入目标价格';
+ if(!/^\d+(?:\.\d+)?$/.test(s)||Number(s)<=0)return '目标价格须为大于 0 的数字';
+ const frac=(s.split('.')[1]||'').replace(/0+$/,'');
+ if(frac.length>decimals)return (decimals===3?'场内 ETF 最多保留 3 位小数':'A 股个股最多保留 2 位小数')+'，不自动四舍五入，请修改。';
+ return '';
+}
+function alertLookupBoxHtml(){
+ const sec=alertState.lookup;
+ if(!sec)return '<div id="alPreview"></div>';
+ return '<div class="alert-item"><b>'+esc(sec.name)+'（'+esc(sec.code)+'）</b> <span class="tag">'+esc(sec.kind_label)+' · '+sec.decimals+'位小数</span>'+
+  '<small>最新价 '+(sec.last_price||'—')+' 元 · 行情时间 '+esc(sec.quote_time)+' · 状态 '+esc(sec.status)+'</small></div><div id="alPreview">'+alertPreviewHtml()+'</div>';
+}
+function alertPreviewHtml(){
+ const svc=alertState.service,f=alertState.form,sec=alertState.lookup;
+ if(!sec||sec.code!==String(f.code||'').trim())return '';
+ const dec=sec.decimals,precErr=f.target_price?checkPrecision(f.target_price,dec):'';
+ const curNum=sec.last_price?Number(sec.last_price):0,tgtNum=Number(f.target_price);
+ const immediate=!precErr&&curNum>0&&tgtNum>0&&((f.direction==='lte'&&curNum<=tgtNum)||(f.direction==='gte'&&curNum>=tgtNum));
+ const condText=!precErr&&f.target_price?('当 '+sec.name+'（'+sec.code+'）最新价'+(f.direction==='lte'?'跌至或低于 ':'涨至或高于 ')+Number(f.target_price).toFixed(dec)+' 元时，'+(f.frequency==='daily'?'每个交易日最多提醒一次':'仅提醒一次')+(f.expires_on?'，截至 '+f.expires_on:'，长期有效')+'。'):'';
+ return (precErr?'<div class="alert-err">'+esc(precErr)+'</div>':'')+
+  (condText?'<div class="alert-warn"><b>保存前确认：</b>'+esc(condText)+'<br>QQ 状态：'+(svc?.qq_alert_active?'已绑定且实发已开启':'当前为仅记录/未绑定/后台未运行，不会实发 QQ')+'；生效时段：交易日 09:30–11:30、13:00–15:00。'+(immediate?'<br><b>提示：当前价格已满足条件，下一笔有效行情可能立即触发。</b>':'')+'</div>':'');
+}
+function alertsView(){
+ if(!isOnlineAlerts())return card('价格预警','<div class="alert-warn">当前为本地离线页面，无法连接云端盯盘服务。请联网打开线上观潮管理价格预警。</div><small>仅网页本地保存不会触发云端监控，也不会发送 QQ 提醒。</small>');
+ const svc=alertState.service,f=alertState.form,writesOn=Boolean(svc&&svc.writes_enabled);
+ let banner='<div class="alert-warn">正在连接云端预警服务…</div>';
+ if(svc){
+  const qqText=svc.qq_alert_active?'<span class="pill">QQ 提醒已启用</span>':
+   (!svc.enabled?'<span class="pill muted">预警监控已停用（只读）</span>':
+   !svc.monitor_alive?'<span class="pill warn">后台监控无心跳</span>':
+   svc.delivery_mode!=='qq'?'<span class="pill warn">仅记录模式（未开启 QQ 实发）</span>':
+   '<span class="pill warn">QQ 尚未绑定，无法发送提醒</span>');
+  banner='<p>'+qqText+' <small style="display:inline">每 '+svc.poll_seconds+' 秒检查一次 · 最近检查 '+(svc.last_check_at?svc.last_check_at.slice(11,19):'尚无记录')+'</small></p>'+
+   (!svc.enabled?'<div class="alert-warn">价格预警当前处于停用回退状态，仅支持查看历史记录，禁止新增、修改或删除。</div>':'')+
+   (svc.enabled&&!svc.monitor_alive?'<div class="alert-err">后台轮询心跳超时或未启动，当前不可显示「QQ 提醒已启用」。</div>':'')+
+   (!svc.calendar_ok?'<div class="alert-warn">交易日历不可用：'+esc(svc.calendar_reason||'请核对日历')+'，盯盘已暂停。</div>':'')+
+   (!svc.quote_ok?'<div class="alert-warn">行情延迟或异常：'+esc(svc.quote_reason||'稍后自动重试')+'</div>':'');
+ }else if(!alertState.loading){
+  banner='<div class="alert-err">预警服务离线或未就绪，当前不可显示「QQ 提醒已启用」。</div>';
+ }
+ const presets='<div class="alert-actions"><button type="button" class="btn-sec" data-preset="588170,lte,0.750,回落提醒" '+(writesOn?'':'disabled')+'>示例：588170 ≤ 0.750（回落）</button><button type="button" class="btn-sec" data-preset="588170,gte,0.770,回升提醒" '+(writesOn?'':'disabled')+'>示例：588170 ≥ 0.770（回升）</button></div><small>示例默认不启用，点击仅填入表单，可修改价格后自行保存。</small>';
+ const secHtml='<div id="alLookupBox">'+alertLookupBoxHtml()+'</div>';
+ const sugHtml=alertState.suggestion?'<div class="alert-warn">'+esc(alertState.error)+'<div class="alert-actions"><button type="button" class="btn-pri" data-accept-etf="'+esc(alertState.suggestion.etf_code)+'">改选场内 ETF '+esc(alertState.suggestion.etf_code)+'（'+esc(alertState.suggestion.etf_name)+'）</button></div></div>':'';
+ const formCard=card(alertState.editingId?'编辑预警规则 #'+alertState.editingId:'新增价格预警',banner+
+  (alertState.error&&!alertState.suggestion?'<div class="alert-err">'+esc(alertState.error)+'</div>':'')+
+  (alertState.notice?'<div class="alert-warn">'+esc(alertState.notice)+'</div>':'')+
+  sugHtml+presets+
+  '<div class="alert-form"><div class="alert-inline"><input id="alCode" inputmode="numeric" maxlength="6" placeholder="输入 6 位代码（如 588170 / 002366）" value="'+esc(f.code)+'" '+(alertState.editingId||!writesOn?'disabled':'')+'><button type="button" class="btn-sec" id="alLookup" '+(alertState.editingId||!writesOn?'disabled':'')+'>核验代码</button></div>'+
+  secHtml+
+  '<select id="alDir" '+(writesOn?'':'disabled')+'><option value="lte" '+(f.direction==='lte'?'selected':'')+'>跌至或低于（≤）</option><option value="gte" '+(f.direction==='gte'?'selected':'')+'>涨至或高于（≥）</option></select>'+
+  '<input id="alPrice" inputmode="decimal" placeholder="目标价格（ETF 3位小数，A股 2位小数）" value="'+esc(f.target_price)+'" '+(writesOn?'':'disabled')+'>'+
+  '<select id="alFreq" '+(writesOn?'':'disabled')+'><option value="daily" '+(f.frequency==='daily'?'selected':'')+'>每个交易日一次（默认）</option><option value="once" '+(f.frequency==='once'?'selected':'')+'>仅一次（触发后停止）</option></select>'+
+  '<input id="alExp" type="date" aria-label="截止日期（可选）" value="'+esc(f.expires_on)+'" '+(writesOn?'':'disabled')+'>'+
+  '<input id="alNote" maxlength="60" placeholder="备注（可选，如 回落观察）" value="'+esc(f.note)+'" '+(writesOn?'':'disabled')+'>'+
+  '<div class="alert-actions"><button type="button" class="btn-pri" id="alSave" '+(writesOn?'':'disabled')+'>'+(alertState.editingId?'保存修改':'保存云端预警')+'</button>'+(alertState.editingId?'<button type="button" class="btn-sec" id="alCancelEdit">取消编辑</button>':'')+'</div></div>'+
+  '<small>说明：云端按采样周期盯盘，两次采样间短暂触价可能漏报；只做价格提醒，不连接券商、不下单、不构成买卖建议。</small>');
+ const pillCls=s=>s==='监控中'?'pill':(s==='行情延迟'||s==='服务离线'?'pill warn':'pill muted');
+ const rulesCard=card('已保存规则（'+alertState.rules.length+'）',alertState.rules.length?alertState.rules.map(r=>
+  '<div class="alert-item"><div class="line"><b>'+esc(r.name)+'（'+esc(r.code)+'）</b><span class="'+pillCls(r.display_status)+'">'+esc(r.display_status)+'</span></div>'+
+  '<p>'+esc(r.condition_text)+' · '+esc(r.frequency_text)+(r.expires_on?' · 截至 '+esc(r.expires_on):'')+(r.push_authorized?'':' · <span class="tag">仅记录观察</span>')+'</p>'+
+  (r.note?'<small>备注：'+esc(r.note)+'</small>':'')+
+  (r.last_triggered_at?'<small>最近触发：'+esc(r.last_triggered_at.replace('T',' ').slice(0,19))+'</small>':'')+
+  (writesOn?'<div class="alert-actions"><button type="button" class="btn-sec" data-edit="'+r.id+'">编辑</button>'+
+  (r.status==='active'?'<button type="button" class="btn-sec" data-act="pause" data-id="'+r.id+'">暂停</button>':'')+
+  (r.status==='paused'?'<button type="button" class="btn-sec" data-act="resume" data-id="'+r.id+'">恢复</button>':'')+
+  (svc?.delivery_mode==='qq'&&!r.push_authorized?'<button type="button" class="btn-pri" data-act="authorize_push" data-id="'+r.id+'">授权 QQ 实发</button>':'')+
+  '<button type="button" class="btn-del" data-del="'+r.id+'">删除</button></div>':'')+'</div>'
+ ).join(''):'<small>暂无云端预警规则。</small>');
+ const eventsCard=card('最近触发记录（'+alertState.events.length+'）',alertState.events.length?alertState.events.map(ev=>
+  '<div class="alert-item"><div class="line"><b>'+esc(ev.name)+'（'+esc(ev.code)+'）</b><span class="pill '+(ev.state==='accepted'?'':(ev.state==='unknown'||ev.state==='rejected'?'warn':'muted'))+'">'+esc(ev.state_label)+'</span></div>'+
+  '<small>触发价 '+esc(ev.quote_price)+' 元（条件 '+(ev.direction==='lte'?'≤ ':'≥ ')+esc(ev.target_price)+' 元） · 行情 '+esc(ev.quote_time.replace('T',' ').slice(0,19))+'</small>'+
+  (ev.detail?'<small>'+esc(ev.detail)+'</small>':'')+'</div>'
+ ).join(''):'<small>暂无触发记录。</small>');
+ return formCard+rulesCard+eventsCard;
+}
+function renderAlerts(){if(location.hash.startsWith('#0/alerts'))$('main').innerHTML=alertsView();}
 function route(){
  const [t,key,anchor]=location.hash.slice(1).split('/');
  const next=/^[0-4]$/.test(t)?+t:0;
@@ -280,6 +396,13 @@ function route(){
  tab=next;
  $('.tabs').innerHTML=tabs.map((title,i)=>'<a href="#'+i+'" '+(tab===i?'class="on" aria-current="page"':'')+'>'+icon(i)+title+'</a>').join('');
  $('#detail').replaceChildren();frame=null;
+ if(key==='alerts'){
+  $('#view').hidden=false;$('#detail').hidden=true;
+  $('#bar').innerHTML='<a href="#0">‹ 首页</a><span>价格预警</span><button type="button" id="alRefresh">刷新 ↻</button>';
+  $('#alRefresh').onclick=()=>{alertState.notice='';alertState.error='';loadAlerts();};
+  loadAlerts(anchor);
+  return;
+ }
  const detail=Object.hasOwn(B.pages,key);
  $('#view').hidden=detail;$('#detail').hidden=!detail;
  if(detail){
@@ -302,7 +425,64 @@ window.addEventListener('message',e=>{
  const m=/^guanchao(?:-([a-z0-9]+))?\.html(?:#([a-f0-9]{16}))?$/.exec(url);
  if(m&&Object.hasOwn(B.pages,m[1]||'case'))location.hash=tab+'/'+(m[1]||'case')+(m[2]?'/'+m[2]:'');
 });
-$('main').onclick=e=>{const b=e.target.closest('button[data-i]');if(b){selected=names[+b.dataset.i];$('main').innerHTML=renderTab()}};
+$('main').oninput=e=>{
+ if(!location.hash.startsWith('#0/alerts'))return;
+ if(e.target.id==='alCode'){
+  const nextCode=e.target.value.trim();
+  alertState.form.code=e.target.value;
+  if(alertState.lookup&&alertState.lookup.code!==nextCode){
+   alertState.lookup=null;alertState.suggestion=null;alertState.error='';
+   const box=$('#alLookupBox');if(box)box.innerHTML=alertLookupBoxHtml();
+  }
+ }
+ else if(e.target.id==='alPrice'){alertState.form.target_price=e.target.value;const p=$('#alPreview');if(p)p.innerHTML=alertPreviewHtml();}
+ else if(e.target.id==='alNote')alertState.form.note=e.target.value;
+ else if(e.target.id==='alExp'){alertState.form.expires_on=e.target.value;const p=$('#alPreview');if(p)p.innerHTML=alertPreviewHtml();}
+};
+$('main').addEventListener('change',e=>{
+ if(!location.hash.startsWith('#0/alerts'))return;
+ if(e.target.id==='alDir'){alertState.form.direction=e.target.value;const p=$('#alPreview');if(p)p.innerHTML=alertPreviewHtml();}
+ else if(e.target.id==='alFreq'){alertState.form.frequency=e.target.value;const p=$('#alPreview');if(p)p.innerHTML=alertPreviewHtml();}
+});
+$('main').onclick=async e=>{
+ const b=e.target.closest('button[data-i]');if(b){selected=names[+b.dataset.i];$('main').innerHTML=renderTab();return;}
+ if(!location.hash.startsWith('#0/alerts'))return;
+ const pre=e.target.closest('button[data-preset]');
+ if(pre){const [code,dir,price,note]=pre.dataset.preset.split(',');alertState.editingId=null;alertState.form={code,direction:dir,target_price:price,frequency:'daily',expires_on:'',note};await lookupAlertCode(code);return;}
+ const acc=e.target.closest('button[data-accept-etf]');
+ if(acc){alertState.suggestion=null;await lookupAlertCode(acc.dataset.acceptEtf);return;}
+ if(e.target.id==='alLookup'){await lookupAlertCode($('#alCode').value);return;}
+ if(e.target.id==='alCancelEdit'){alertState.editingId=null;alertState.notice='';alertState.error='';renderAlerts();return;}
+ if(e.target.id==='alSave'){
+  alertState.error='';alertState.notice='';
+  const f=alertState.form;
+  if(!alertState.editingId&&(!alertState.lookup||alertState.lookup.code!==String(f.code||'').trim())){
+   alertState.error='代码未核验或已变更，请先点击「核验代码」确认标的后保存。';renderAlerts();return;
+  }
+  const dec=alertState.lookup?.decimals;
+  if(dec){
+   const precErr=checkPrecision(f.target_price,dec);
+   if(precErr){alertState.error=precErr;renderAlerts();return;}
+  }
+  try{
+   if(alertState.editingId){
+    const res=await alertReq('/'+alertState.editingId,{method:'PATCH',body:JSON.stringify({direction:f.direction,target_price:f.target_price,frequency:f.frequency,expires_on:f.expires_on||null,note:f.note})});
+    alertState.editingId=null;alertState.notice=res.notice||'已保存修改';
+   }else{
+    const res=await alertReq('',{method:'POST',body:JSON.stringify({code:f.code,direction:f.direction,target_price:f.target_price,frequency:f.frequency,expires_on:f.expires_on||null,note:f.note})});
+    alertState.notice=res.warning||'预警规则已保存到云端。';
+   }
+   await loadAlerts();
+  }catch(err){alertState.error=err.message;alertState.suggestion=err.data?.suggestion||null;renderAlerts();}
+  return;
+ }
+ const ed=e.target.closest('button[data-edit]');
+ if(ed){const r=alertState.rules.find(x=>x.id===+ed.dataset.edit);if(r){alertState.editingId=r.id;alertState.lookup={code:r.code,name:r.name,kind_label:r.kind==='etf'?'场内 ETF':'A 股个股',decimals:r.decimals,last_price:null,quote_time:'',status:''};alertState.form={code:r.code,direction:r.direction,target_price:r.target_price,frequency:r.frequency,expires_on:r.expires_on||'',note:r.note||''};alertState.notice='修改价格或方向后将生成新版本并重新计次。';renderAlerts();}return;}
+ const act=e.target.closest('button[data-act]');
+ if(act){try{await alertReq('/'+act.dataset.id,{method:'PATCH',body:JSON.stringify({action:act.dataset.act})});await loadAlerts();}catch(err){alertState.error=err.message;renderAlerts();}return;}
+ const del=e.target.closest('button[data-del]');
+ if(del){try{await alertReq('/'+del.dataset.del,{method:'DELETE'});await loadAlerts();}catch(err){alertState.error=err.message;renderAlerts();}return;}
+};
 window.onhashchange=route;route();
 async function checkUpdate(){
  if(location.protocol!=='https:')return;

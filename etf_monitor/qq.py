@@ -6,6 +6,7 @@ import re
 import time
 import unicodedata
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlsplit
 
 from .push import PushError, Rejected
@@ -61,6 +62,7 @@ class QQBot:
         self.show_links = show_links
         self.token = ""
         self.expires = 0.0
+        self._auth_lock = Lock()
 
     @classmethod
     def from_env(cls, database: Path) -> QQBot:
@@ -89,19 +91,20 @@ class QQBot:
         return value
 
     def authorization(self) -> str:
-        if not self.token or time.monotonic() >= self.expires:
-            value = self._request("POST", "/app/getAppAccessToken",
-                                  json={"appId": self.app_id, "clientSecret": self.app_secret})
-            token = value.get("access_token")
-            try:
-                expires_in = int(value["expires_in"])
-                if not isinstance(token, str) or not token or expires_in <= 0:
-                    raise ValueError
-            except (KeyError, TypeError, ValueError):
-                raise PushError("QQ 凭证响应缺少有效期或访问令牌") from None
-            self.token = token
-            self.expires = time.monotonic() + max(0, expires_in - 60)
-        return f"QQBot {self.token}"
+        with self._auth_lock:
+            if not self.token or time.monotonic() >= self.expires:
+                value = self._request("POST", "/app/getAppAccessToken",
+                                      json={"appId": self.app_id, "clientSecret": self.app_secret})
+                token = value.get("access_token")
+                try:
+                    expires_in = int(value["expires_in"])
+                    if not isinstance(token, str) or not token or expires_in <= 0:
+                        raise ValueError
+                except (KeyError, TypeError, ValueError):
+                    raise PushError("QQ 凭证响应缺少有效期或访问令牌") from None
+                self.token = token
+                self.expires = time.monotonic() + max(0, expires_in - 60)
+            return f"QQBot {self.token}"
 
     def recipient(self) -> str:
         try:
