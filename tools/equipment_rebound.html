@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>588170 深度回撤与行业反弹研究（第三轮离线复核页）</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --ink: #17202a;
+    --muted: #566573;
+    --border: #dfe4ea;
+    --accent: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --pos: #b91c1c;
+    --pos-bg: #fef2f2;
+    --neg: #15803d;
+    --neg-bg: #f0fdf4;
+    --warn: #92400e;
+    --warn-bg: #fffbeb;
+    --warn-bd: #f59e0b;
+    --err: #991b1b;
+    --err-bg: #fef2f2;
+    --err-bd: #ef4444;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .page {
+    max-width: 1040px;
+    margin: 0 auto;
+    padding: 16px 12px 48px;
+  }
+  header {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  h1 {
+    margin: 0 0 6px;
+    font-size: 19px;
+    line-height: 1.3;
+  }
+  h2 {
+    margin: 0 0 10px;
+    font-size: 16px;
+    line-height: 1.35;
+  }
+  h3 {
+    margin: 14px 0 8px;
+    font-size: 14px;
+    color: var(--ink);
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 12.5px;
+    margin: 0 0 10px;
+    word-break: break-word;
+  }
+  .banner {
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    margin-bottom: 12px;
+    word-break: break-word;
+  }
+  .banner-warn {
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-bd);
+    color: var(--warn);
+  }
+  .banner-err {
+    background: var(--err-bg);
+    border: 1px solid var(--err-bd);
+    color: var(--err);
+    font-weight: 600;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 720px) {
+    .kpi-grid { grid-template-columns: 1fr; }
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    min-width: 0;
+  }
+  .kpi-label {
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.25;
+    margin-bottom: 4px;
+    word-break: break-word;
+  }
+  .kpi-sub {
+    font-size: 12px;
+    color: var(--muted);
+    word-break: break-word;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    margin-bottom: 14px;
+    min-width: 0;
+  }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .tab-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--ink);
+    border-radius: 7px;
+    padding: 7px 12px;
+    font-size: 13px;
+    cursor: pointer;
+    line-height: 1.2;
+  }
+  .tab-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  .sub-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .sub-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: #f8fafc;
+    color: var(--ink);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .sub-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .grid-2x2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 10px 0 12px;
+  }
+  .cell {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: #fafbfc;
+    min-width: 0;
+  }
+  .cell-title { font-size: 12px; color: var(--muted); }
+  .cell-num { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    margin: 8px 0 10px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  th, td {
+    border-bottom: 1px solid var(--border);
+    padding: 6px 8px;
+    text-align: right;
+  }
+  th:first-child, td:first-child,
+  th.left, td.left {
+    text-align: left;
+  }
+  th {
+    background: #f8fafc;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .pos { color: var(--pos); font-weight: 600; }
+  .neg { color: var(--neg); font-weight: 600; }
+  .muted { color: var(--muted); }
+  .tag {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    border: 1px solid var(--border);
+    background: #f8fafc;
+    color: var(--ink);
+  }
+  .tag-warn {
+    background: var(--warn-bg);
+    border-color: var(--warn-bd);
+    color: var(--warn);
+  }
+  .tag-pos {
+    background: var(--pos-bg);
+    border-color: #fecaca;
+    color: var(--pos);
+  }
+  .tag-neg {
+    background: var(--neg-bg);
+    border-color: #bbf7d0;
+    color: var(--neg);
+  }
+  .note {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin: 6px 0;
+    word-break: break-word;
+  }
+  .filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 8px 0;
+    font-size: 12.5px;
+  }
+  select {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 12.5px;
+    background: #fff;
+  }
+  .code-inline {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: #f1f5f9;
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>588170 半导体设备 ETF 深度回撤与行业反弹研究（第三轮）</h1>
+    <p class="subtitle" id="meta-line">加载中…</p>
+    <div class="banner banner-warn">
+      <strong>研究边界声明：</strong>所有数字均为已看过历史样本的探索性事后描述，<strong>严禁据此生成买卖建议、交易信号或预测概率</strong>。行业参照（512480 与 159995 等权）仅衡量同期相对表现，不能识别扩份的因果效应、资金身份或可交易性；份额表缺少盘中真实披露时戳；所有收益基于未复权收盘价，不代表分红再投资收益。
+    </div>
+    <div id="baseline-alert"></div>
+  </header>
+
+  <section class="kpi-grid" id="hero-kpis"></section>
+
+  <nav class="tabs" id="main-tabs">
+    <button class="tab-btn active" data-tab="tab-a">A. 旧样本（原 16 次拆解）</button>
+    <button class="tab-btn" data-tab="tab-b">B. 新对照（深度回撤扩份 vs 未扩份）</button>
+    <button class="tab-btn" data-tab="tab-c">C. 双条件配对</button>
+    <button class="tab-btn" data-tab="tab-d">D. 条件拆分与起算延迟</button>
+    <button class="tab-btn" data-tab="tab-base">旧口径基线核查</button>
+  </nav>
+
+  <section id="tab-a" class="panel active"></section>
+  <section id="tab-b" class="panel"></section>
+  <section id="tab-c" class="panel"></section>
+  <section id="tab-d" class="panel"></section>
+  <section id="tab-base" class="panel"></section>
+</div>
+
+<script>
+const DATA = __REBOUND_DATA__;
+
+function esc(s) {
+  if (s === null || s === undefined) return '';
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtPct(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  const n = Number(v);
+  return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+}
+function fmtPts(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  const n = Number(v);
+  return (n > 0 ? '+' : '') + n.toFixed(2) + ' 个百分点';
+}
+function fmtNum(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  return Number(v).toFixed(4);
+}
+function clsVal(v) {
+  if (v === null || v === undefined) return 'muted';
+  const n = Number(v);
+  if (n > 0) return 'pos';
+  if (n < 0) return 'neg';
+  return 'muted';
+}
+function warnTag(flag, text) {
+  return flag ? ` <span class="tag tag-warn">${esc(text || '样本不足，无法判断是否稳定')}</span>` : '';
+}
+
+function renderHeader() {
+  const m = DATA.meta;
+  const b = DATA.baseline;
+  document.getElementById('meta-line').textContent =
+    `${m.fixed_start} 至 ${m.fixed_end}，共 ${m.trading_days} 个交易日。选取 588170 收跌、较近 20 日高点回撤至少 10% 的日期，比较随后 5 日表现。行业参照为 ${m.industry_codes.join(' 和 ')} 等权组合。`;
+
+  const alertEl = document.getElementById('baseline-alert');
+  if (!b.ok) {
+    alertEl.innerHTML = `<div class="banner banner-err">⚠️ 旧口径基线验收未通过（截止日 ${esc(b.cutoff_day)}，交易日 ${b.trading_days}）：已停止展示方向性结论，请先核查“旧口径基线核查”标签中的差异明细。</div>`;
+  } else {
+    alertEl.innerHTML = '';
+  }
+
+  const pa = DATA.part_a;
+  const pbm = DATA.part_b.primary;
+  const pc = DATA.part_c;
+  const stopped = !b.ok;
+
+  document.getElementById('hero-kpis').innerHTML = `
+    <div class="kpi">
+      <div class="kpi-label">原扩份样本中，上涨且跑赢行业的有几次？</div>
+      <div class="kpi-val">${!stopped && pa.industry_paired_valid ? pa.grid.up_and_beat + ' / ' + pa.industry_paired_valid + ' 次' : '—'}</div>
+      <div class="kpi-sub">上涨但落后行业：${pa.grid.up_and_lag} 次｜设备有效 ${pa.focus_valid} 次｜相对行业中位：${stopped ? '（基线未通过已停用）' : fmtPts(pa.rel_industry_median)}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">扣除行业表现后，两组中位数相差多少？</div>
+      <div class="kpi-val">${stopped ? '—' : fmtPts(pbm.rel_industry_spread)}</div>
+      <div class="kpi-sub">扩份组（${pbm.expanded.industry_paired_valid} 次）减未扩份组（${pbm.not_expanded.industry_paired_valid} 次）。${warnTag(pbm.insufficient, pbm.insufficient_note)}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">回撤深度和当日跌幅都相近的有几对？</div>
+      <div class="kpi-val">${pc.ind_valid_pairs} 对</div>
+      <div class="kpi-sub">候选扩份 ${pc.candidate_expanded}｜已匹配 ${pc.matched_count}｜逐对相对差中位：${stopped ? '—' : fmtPts(pc.pair_ind_diff_median)}${warnTag(pc.insufficient, pc.insufficient_note)}</div>
+    </div>
+  `;
+}
+
+function renderPartA() {
+  const pa = DATA.part_a;
+  const g = pa.grid;
+  const stopped = !DATA.baseline.ok;
+  const rowsHtml = pa.events.map(e => `
+    <tr>
+      <td class="left">${esc(e.day)}</td>
+      <td class="left">${esc(e.entry_day)} → ${esc(e.end_day)}</td>
+      <td>${fmtPct(-e.dd_depth)}</td>
+      <td class="${clsVal(e.focus_ret)}">${fmtPct(e.focus_ret)}</td>
+      <td class="${clsVal(e.etf512480_ret)}">${fmtPct(e.etf512480_ret)}</td>
+      <td class="${clsVal(e.etf159995_ret)}">${fmtPct(e.etf159995_ret)}</td>
+      <td class="${clsVal(e.industry_ret)}">${fmtPct(e.industry_ret)}</td>
+      <td class="${clsVal(e.rel_industry)}">${fmtPts(e.rel_industry)}</td>
+      <td class="${clsVal(e.rel_512480)}">${fmtPts(e.rel_512480)}</td>
+      <td class="${clsVal(e.rel_159995)}">${fmtPts(e.rel_159995)}</td>
+      <td class="${clsVal(e.hs300_ret)}">${fmtPct(e.hs300_ret)}</td>
+      <td class="left"><span class="tag">${esc(e.quadrant)}</span></td>
+    </tr>
+  `).join('');
+
+  const downList = pa.down_counterexamples.length
+    ? pa.down_counterexamples.map(e => `${e.day}（设备 ${fmtPct(e.focus_ret)}，行业 ${fmtPct(e.industry_ret)}，相对 ${fmtPts(e.rel_industry)}）`).join('；')
+    : '无';
+  const lagList = pa.up_but_lag_events.length
+    ? pa.up_but_lag_events.map(e => `${e.day}（设备 ${fmtPct(e.focus_ret)}，行业 ${fmtPct(e.industry_ret)}，相对 ${fmtPts(e.rel_industry)}）`).join('；')
+    : '无';
+
+  document.getElementById('tab-a').innerHTML = `
+    <div class="card">
+      <h2>Part A｜原 16 次深度回撤逐笔行业拆解（冻结日期）</h2>
+      <p class="note">严格大于 0 计上涨或跑赢；平盘（${pa.focus_flat} 次）与打平（${pa.rel_tie} 次）归入非正。四格之和 = 行业配对有效数（${pa.industry_paired_valid} 次）；行业缺任一只仅减少配对数（缺失 ${pa.industry_missing} 次），不删除设备记录。</p>
+      <div class="grid-2x2">
+        <div class="cell"><div class="cell-title">设备上涨 且 跑赢行业</div><div class="cell-num pos">${g.up_and_beat}</div></div>
+        <div class="cell"><div class="cell-title">设备上涨 但 落后/打平行业</div><div class="cell-num">${g.up_and_lag}</div></div>
+        <div class="cell"><div class="cell-title">设备未涨 但 跑赢行业</div><div class="cell-num">${g.not_up_and_beat}</div></div>
+        <div class="cell"><div class="cell-title">设备未涨 且 落后/打平行业</div><div class="cell-num neg">${g.not_up_and_lag}</div></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th class="left">汇总指标</th><th>有效数</th><th>中位数（先逐笔算差再取中位）</th>
+          </tr></thead>
+          <tbody>
+            <tr><td class="left">588170 设备 5 日收益</td><td>${pa.focus_valid}</td><td class="${clsVal(pa.focus_median)}">${stopped ? '—' : fmtPct(pa.focus_median)}</td></tr>
+            <tr><td class="left">半导体行业等权（512480 &amp; 159995）</td><td>${pa.industry_paired_valid}</td><td class="${clsVal(pa.industry_median)}">${stopped ? '—' : fmtPct(pa.industry_median)}</td></tr>
+            <tr><td class="left">设备相对行业等权</td><td>${pa.industry_paired_valid}</td><td class="${clsVal(pa.rel_industry_median)}">${stopped ? '—' : fmtPts(pa.rel_industry_median)}</td></tr>
+            <tr><td class="left">设备相对 512480</td><td>${pa.rel_512480_n}</td><td class="${clsVal(pa.rel_512480_median)}">${stopped ? '—' : fmtPts(pa.rel_512480_median)}</td></tr>
+            <tr><td class="left">设备相对 159995</td><td>${pa.rel_159995_n}</td><td class="${clsVal(pa.rel_159995_median)}">${stopped ? '—' : fmtPts(pa.rel_159995_median)}</td></tr>
+            <tr><td class="left">设备相对沪深 300</td><td>${pa.rel_hs300_n}</td><td class="${clsVal(pa.rel_hs300_median)}">${stopped ? '—' : fmtPts(pa.rel_hs300_median)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>反例与跑输明细</h3>
+      <p class="note"><strong>下跌/未涨反例（${pa.down_counterexamples.length} 次）：</strong>${esc(downList)}</p>
+      <p class="note"><strong>上涨却未跑赢行业（${pa.up_but_lag_events.length} 次）：</strong>${esc(lagList)}</p>
+      <h3>逐笔事件表</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th class="left">触发日 T</th><th class="left">观察窗 T+1→T+6</th><th>回撤</th><th>588170</th><th>512480</th><th>159995</th><th>行业等权</th><th>相对行业</th><th>对 512480</th><th>对 159995</th><th>沪深300</th><th class="left">四格归类</th>
+          </tr></thead>
+          <tbody>${rowsHtml || '<tr><td colspan="12" class="left muted">暂无记录</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+let partBMode = 'primary';
+let partBStatusFilter = 'all';
+
+function renderPartB() {
+  const pb = DATA.part_b;
+  const m = pb[partBMode];
+  const e = m.expanded;
+  const n = m.not_expanded;
+  const stopped = !DATA.baseline.ok;
+  const vs = pb.vs_orig16;
+
+  const allRecs = [
+    ...m.expanded_records.map(r => ({...r, gLabel: '扩份'})),
+    ...m.not_expanded_records.map(r => ({...r, gLabel: '未扩份'})),
+    ...pb.excluded_share_records.map(r => ({...r, gLabel: '排除(份额无效)', status: '份额无效', blocked_by_day: ''})),
+  ].sort((a, b) => a.day.localeCompare(b.day));
+
+  const filtered = partBStatusFilter === 'all'
+    ? allRecs
+    : allRecs.filter(r => r.status === partBStatusFilter);
+
+  const recRows = filtered.map(r => `
+    <tr>
+      <td class="left">${esc(r.day)}</td>
+      <td class="left">${esc(r.gLabel)}（${esc(r.share_sub)}）</td>
+      <td class="left"><span class="tag">${esc(r.status)}</span></td>
+      <td class="left">${esc(r.blocked_by_day || '—')}</td>
+      <td class="left">${esc(r.reason || '—')}</td>
+      <td>${fmtPct(r.etf_chg)}</td>
+      <td>${r.dd_depth != null ? fmtPct(-r.dd_depth) : '—'}</td>
+      <td class="${clsVal(r.focus_ret)}">${fmtPct(r.focus_ret)}</td>
+      <td class="${clsVal(r.industry_ret)}">${fmtPct(r.industry_ret)}</td>
+      <td class="${clsVal(r.rel_industry)}">${fmtPts(r.rel_industry)}</td>
+    </tr>
+  `).join('');
+
+  const addedTxt = vs.added.length ? vs.added.map(x => `${x.day}（${x.reason}）`).join('；') : '无';
+  const droppedTxt = vs.dropped.length ? vs.dropped.map(x => `${x.day}（${x.reason}）`).join('；') : '无';
+
+  document.getElementById('tab-b').innerHTML = `
+    <div class="card">
+      <h2>Part B｜重建深度回撤下的扩份与未扩份对照（先锁窗后审未来）</h2>
+      <div class="sub-tabs">
+        <button class="sub-btn ${partBMode === 'primary' ? 'active' : ''}" onclick="setPartBMode('primary')">主视图：按组独立先锁后审</button>
+        <button class="sub-btn ${partBMode === 'shared' ? 'active' : ''}" onclick="setPartBMode('shared')">敏感性对照：两组共同去重时钟</button>
+      </div>
+      <p class="note">
+        条件：T 日 588170 收跌且 20 日回撤 D ≥ 10%（不要求大盘上涨或连跌）。因份额缺失或非正排除 ${pb.excluded_share_count} 次。
+        跨组收益窗重叠对数：<strong>${m.cross_group_overlap_pairs}</strong>。不同口径样本不可相加。${warnTag(m.insufficient, m.insufficient_note)}
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th class="left">组别</th><th>触发</th><th>被占用</th><th>缺数/异常</th><th>尾部未满</th><th>设备有效</th><th>行业配对</th><th>上涨数</th><th>跑赢数</th><th>设备中位</th><th>相对行业中位</th><th>持有期最大回撤中位/最差</th>
+          </tr></thead>
+          <tbody>
+            <tr>
+              <td class="left">扩份组</td>
+              <td>${e.triggered}</td><td>${e.occupied}</td><td>${e.invalid_or_jump}</td><td>${e.tail_incomplete}</td>
+              <td>${e.focus_valid}</td><td><strong>${e.industry_paired_valid}</strong></td>
+              <td>${e.up_count}</td><td>${e.beat_industry_count}</td>
+              <td class="${clsVal(e.focus_median_ret)}">${stopped ? '—' : fmtPct(e.focus_median_ret)}</td>
+              <td class="${clsVal(e.rel_industry_median)}">${stopped ? '—' : fmtPts(e.rel_industry_median)}</td>
+              <td>${fmtPct(e.mdd_median)} / ${fmtPct(e.mdd_worst)}</td>
+            </tr>
+            <tr>
+              <td class="left">未扩份组（持平 ${n.share_sub_triggered['持平'] || 0} / 缩份 ${n.share_sub_triggered['缩份'] || 0}）</td>
+              <td>${n.triggered}</td><td>${n.occupied}</td><td>${n.invalid_or_jump}</td><td>${n.tail_incomplete}</td>
+              <td>${n.focus_valid}</td><td><strong>${n.industry_paired_valid}</strong></td>
+              <td>${n.up_count}</td><td>${n.beat_industry_count}</td>
+              <td class="${clsVal(n.focus_median_ret)}">${stopped ? '—' : fmtPct(n.focus_median_ret)}</td>
+              <td class="${clsVal(n.rel_industry_median)}">${stopped ? '—' : fmtPts(n.rel_industry_median)}</td>
+              <td>${fmtPct(n.mdd_median)} / ${fmtPct(n.mdd_worst)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">
+        <strong>主指标（扩份相对行业中位数 − 未扩份相对行业中位数）：</strong>${stopped ? '—（基线未通过已停用）' : fmtPts(m.rel_industry_spread)}｜
+        <strong>起点可比性（有效样本中位数）：</strong>
+        扩份组 T 日涨跌 ${fmtPct(e.t_chg_median)}、D=${fmtPct(e.dd_depth_median)}、前 5 日行业 ${fmtPct(e.prior_5d_ind_median)}；
+        未扩份组 T 日涨跌 ${fmtPct(n.t_chg_median)}、D=${fmtPct(n.dd_depth_median)}、前 5 日行业 ${fmtPct(n.prior_5d_ind_median)}。
+      </p>
+      <h3>主视图扩份组 vs 原 16 次的样本变化</h3>
+      <p class="note">交集 ${vs.intersection_count} 次｜新增 ${vs.added.length} 次：${esc(addedTxt)}｜消失 ${vs.dropped.length} 次：${esc(droppedTxt)}</p>
+      <h3>触发、占用与排除全明细</h3>
+      <div class="filter-row">
+        <label for="b-filter">状态筛选：</label>
+        <select id="b-filter" onchange="setPartBFilter(this.value)">
+          <option value="all" ${partBStatusFilter==='all'?'selected':''}>全部 (${allRecs.length})</option>
+          <option value="入选" ${partBStatusFilter==='入选'?'selected':''}>入选</option>
+          <option value="被占用" ${partBStatusFilter==='被占用'?'selected':''}>被占用</option>
+          <option value="缺数或异常" ${partBStatusFilter==='缺数或异常'?'selected':''}>缺数或异常</option>
+          <option value="尾部未完成" ${partBStatusFilter==='尾部未完成'?'selected':''}>尾部未完成</option>
+          <option value="份额无效" ${partBStatusFilter==='份额无效'?'selected':''}>份额无效</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th class="left">触发日 T</th><th class="left">组别</th><th class="left">状态</th><th class="left">占用源</th><th class="left">原因</th><th>T 日涨跌</th><th>20 日回撤</th><th>设备 5 日</th><th>行业 5 日</th><th>相对行业</th>
+          </tr></thead>
+          <tbody>${recRows || '<tr><td colspan="10" class="left muted">无匹配记录</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function setPartBMode(mode) { partBMode = mode; renderPartB(); }
+function setPartBFilter(val) { partBStatusFilter = val; renderPartB(); }
+
+function renderPartC() {
+  const pc = DATA.part_c;
+  const stopped = !DATA.baseline.ok;
+  const rowsHtml = pc.pairs.map(p => `
+    <tr>
+      <td class="left">${esc(p.case_day)}</td>
+      <td>${fmtPct(p.case_dd_depth)}</td>
+      <td>${fmtPct(-p.case_t_drop)}</td>
+      <td class="left">${esc(p.ctrl_day || '—')}</td>
+      <td>${p.dd_gap != null ? fmtPts(p.dd_gap) : '—'}</td>
+      <td>${p.drop_gap != null ? fmtPts(p.drop_gap) : '—'}</td>
+      <td class="${clsVal(p.case_rel_industry)}">${fmtPts(p.case_rel_industry)}</td>
+      <td class="${clsVal(p.ctrl_rel_industry)}">${fmtPts(p.ctrl_rel_industry)}</td>
+      <td class="${clsVal(p.pair_ind_diff)}">${stopped ? '—' : fmtPts(p.pair_ind_diff)}</td>
+      <td class="left">${esc(p.failure_reason || '匹配有效')}</td>
+    </tr>
+  `).join('');
+
+  document.getElementById('tab-c').innerHTML = `
+    <div class="card">
+      <h2>Part C｜单套预先固定的双条件配对（同年、更早且已完结、|ΔD|≤2点、|Δ跌幅|≤1点）</h2>
+      <p class="note">
+        按时间遍历 Part B 先锁窗选中的扩份触发日，配对选择阶段绝不检查未来结果；匹配即占用对照，随后再检查双方结果且缺失不换人。
+        <strong>与 Part B 的两组中位数之差分列展示。</strong>${warnTag(pc.insufficient, pc.insufficient_note)}
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>候选扩份</th><th>候选未扩份</th><th>已匹配</th><th>未匹配</th><th>可算绝对收益差</th><th>绝对逐对差中位</th><th>可算行业相对差</th><th>行业相对逐对差中位</th>
+          </tr></thead>
+          <tbody>
+            <tr>
+              <td>${pc.candidate_expanded}</td>
+              <td>${pc.candidate_not_expanded}</td>
+              <td>${pc.matched_count}</td>
+              <td>${pc.unmatched_count}</td>
+              <td>${pc.abs_valid_pairs}</td>
+              <td class="${clsVal(pc.pair_abs_diff_median)}">${stopped ? '—' : fmtPts(pc.pair_abs_diff_median)}</td>
+              <td><strong>${pc.ind_valid_pairs}</strong></td>
+              <td class="${clsVal(pc.pair_ind_diff_median)}">${stopped ? '—' : fmtPts(pc.pair_ind_diff_median)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>逐行配对与失败原因明细</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th class="left">扩份日 T</th><th>扩份回撤 D</th><th>扩份 T 涨跌</th><th class="left">对照日 C</th><th>|ΔD|</th><th>|Δ跌幅|</th><th>扩份相对行业</th><th>对照相对行业</th><th>逐对相对差</th><th class="left">状态/原因</th>
+          </tr></thead>
+          <tbody>${rowsHtml || '<tr><td colspan="10" class="left muted">暂无候选记录</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+let delayTab = 'fixed';
+
+function renderSliceTable(title, slices) {
+  const stopped = !DATA.baseline.ok;
+  const rows = slices.map(s => {
+    const e = s.expanded, n = s.not_expanded;
+    return `
+      <tr>
+        <td class="left">${esc(s.label)}${s.note ? `<div class="muted" style="font-size:11px">${esc(s.note)}</div>` : ''}</td>
+        <td>${e.focus_valid} / ${e.industry_paired_valid}</td>
+        <td>${e.up_count} / ${e.beat_industry_count}</td>
+        <td class="${clsVal(e.focus_median_ret)}">${stopped ? '—' : fmtPct(e.focus_median_ret)}</td>
+        <td class="${clsVal(e.rel_industry_median)}">${stopped ? '—' : fmtPts(e.rel_industry_median)}</td>
+        <td>${n.focus_valid} / ${n.industry_paired_valid}</td>
+        <td>${n.up_count} / ${n.beat_industry_count}</td>
+        <td class="${clsVal(n.focus_median_ret)}">${stopped ? '—' : fmtPct(n.focus_median_ret)}</td>
+        <td class="${clsVal(n.rel_industry_median)}">${stopped ? '—' : fmtPts(n.rel_industry_median)}</td>
+        <td class="${clsVal(s.rel_industry_spread)}">${stopped ? '—' : fmtPts(s.rel_industry_spread)}${warnTag(s.insufficient, s.insufficient_note)}</td>
+      </tr>
+    `;
+  }).join('');
+  return `
+    <h3>${esc(title)}</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th class="left">分组</th><th>扩份(设备/配对)</th><th>扩份(涨/跑赢)</th><th>扩份设备中位</th><th>扩份相对行业</th>
+          <th>未扩(设备/配对)</th><th>未扩(涨/跑赢)</th><th>未扩设备中位</th><th>未扩相对行业</th><th>相对差(扩−未)</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderPartD() {
+  const pd = DATA.part_d;
+  const fd = pd.delay.fixed_dates;
+  const r2 = pd.delay.rededup_lag2;
+  const dc = pd.delay.date_changes;
+  const stopped = !DATA.baseline.ok;
+
+  const delayContent = delayTab === 'fixed' ? `
+    <p class="note"><strong>第一步：固定日期敏感性对照。</strong>仅保留 Part B 主视图（T+1）中同时拥有有效 [T+1, T+6] 和 [T+2, T+7] 设备及行业结果的同一批日期，隔离纯观察窗口平移的影响。${warnTag(fd.insufficient, fd.insufficient_note)}</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th class="left">组别</th><th>原 T+1 配对数</th><th>双窗口共同数</th><th>掉样数</th><th>共同集 T+1 相对中位</th><th>共同集 T+2 相对中位</th>
+        </tr></thead>
+        <tbody>
+          <tr>
+            <td class="left">扩份组</td>
+            <td>${fd.expanded.t1_paired_n}</td><td><strong>${fd.expanded.common_n}</strong></td><td>${fd.expanded.dropped_count}</td>
+            <td class="${clsVal(fd.expanded.t1_rel_median)}">${stopped ? '—' : fmtPts(fd.expanded.t1_rel_median)}</td>
+            <td class="${clsVal(fd.expanded.t2_rel_median)}">${stopped ? '—' : fmtPts(fd.expanded.t2_rel_median)}</td>
+          </tr>
+          <tr>
+            <td class="left">未扩份组</td>
+            <td>${fd.not_expanded.t1_paired_n}</td><td><strong>${fd.not_expanded.common_n}</strong></td><td>${fd.not_expanded.dropped_count}</td>
+            <td class="${clsVal(fd.not_expanded.t1_rel_median)}">${stopped ? '—' : fmtPts(fd.not_expanded.t1_rel_median)}</td>
+            <td class="${clsVal(fd.not_expanded.t2_rel_median)}">${stopped ? '—' : fmtPts(fd.not_expanded.t2_rel_median)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">共同日期下主差值：T+1 为 <strong>${stopped ? '—' : fmtPts(fd.t1_rel_spread)}</strong> → T+2 为 <strong>${stopped ? '—' : fmtPts(fd.t2_rel_spread)}</strong>（纯窗口平移变化：${stopped ? '—' : fmtPts(fd.window_shift_diff)}）。</p>
+  ` : `
+    <p class="note"><strong>第二步：从原始触发日按 T+2 独立锁窗重新去重（T+7 可再触发）。</strong>不得把换样后的差异全归因于延后一天。${warnTag(r2.insufficient, r2.insufficient_note)}</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th class="left">组别</th><th>T+1 有效</th><th>T+2 有效</th><th>行业配对</th><th>交集</th><th>新增</th><th>消失</th><th>尾部损失</th><th>T+2 相对行业中位</th>
+        </tr></thead>
+        <tbody>
+          <tr>
+            <td class="left">扩份组</td>
+            <td>${dc.expanded.t1_valid_n}</td><td>${dc.expanded.t2_valid_n}</td><td><strong>${r2.expanded.industry_paired_valid}</strong></td>
+            <td>${dc.expanded.intersection_n}</td><td>${dc.expanded.added_days.length}</td><td>${dc.expanded.dropped_days.length}</td><td>${dc.expanded.tail_loss_days.length}</td>
+            <td class="${clsVal(r2.expanded.rel_industry_median)}">${stopped ? '—' : fmtPts(r2.expanded.rel_industry_median)}</td>
+          </tr>
+          <tr>
+            <td class="left">未扩份组</td>
+            <td>${dc.not_expanded.t1_valid_n}</td><td>${dc.not_expanded.t2_valid_n}</td><td><strong>${r2.not_expanded.industry_paired_valid}</strong></td>
+            <td>${dc.not_expanded.intersection_n}</td><td>${dc.not_expanded.added_days.length}</td><td>${dc.not_expanded.dropped_days.length}</td><td>${dc.not_expanded.tail_loss_days.length}</td>
+            <td class="${clsVal(r2.not_expanded.rel_industry_median)}">${stopped ? '—' : fmtPts(r2.not_expanded.rel_industry_median)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">
+      T+2 重新去重主差值：<strong>${stopped ? '—' : fmtPts(r2.rel_industry_spread)}</strong>（相较 T+1 主视图总变化：${stopped ? '—' : fmtPts(pd.delay.total_lag_diff)}）。<br>
+      扩份新增：${esc(dc.expanded.added_days.join('、') || '无')}｜消失：${esc(dc.expanded.dropped_days.join('、') || '无')}｜尾部损失：${esc(dc.expanded.tail_loss_days.join('、') || '无')}<br>
+      未扩份新增：${esc(dc.not_expanded.added_days.join('、') || '无')}｜消失：${esc(dc.not_expanded.dropped_days.join('、') || '无')}｜尾部损失：${esc(dc.not_expanded.tail_loss_days.join('、') || '无')}
+    </p>
+  `;
+
+  document.getElementById('tab-d').innerHTML = `
+    <div class="card">
+      <h2>Part D｜单维条件拆分（仅在 Part B 主视图已选事件上切分）</h2>
+      <p class="note">不做交叉搜索、不重新选样；任一侧不足 20 次均标注“样本不足，无法判断是否稳定”，超过 20 亦不声称样本外有效。</p>
+      ${renderSliceTable('1. 触发前 5 日行业强弱（T-5 至 T 等权均值）', pd.splits.prior_industry)}
+      ${renderSliceTable('2. 回撤深度拆分（[10%, 15%) vs ≥15%，加总回主样本）', pd.splits.drawdown_depth)}
+      ${renderSliceTable('3. 触发年份拆分', pd.splits.year)}
+    </div>
+    <div class="card">
+      <h2>Part D｜两步起算延迟检验（T+1 vs T+2）</h2>
+      <div class="sub-tabs">
+        <button class="sub-btn ${delayTab === 'fixed' ? 'active' : ''}" onclick="setDelayTab('fixed')">第一步：固定日期（同批日期窗口平移）</button>
+        <button class="sub-btn ${delayTab === 'rededup' ? 'active' : ''}" onclick="setDelayTab('rededup')">第二步：T+2 重新去重（含换样与尾部损失）</button>
+      </div>
+      ${delayContent}
+    </div>
+  `;
+}
+
+function setDelayTab(t) { delayTab = t; renderPartD(); }
+
+function renderBaseline() {
+  const b = DATA.baseline;
+  const a = b.actual;
+  document.getElementById('tab-base').innerHTML = `
+    <div class="card">
+      <h2>旧口径回归验收（预期值仅作断言，此处展示原算法实算值）</h2>
+      <p class="note">验收状态：<strong>${b.ok ? '全部通过' : '未通过（见差异）'}</strong>｜数据截止日：${esc(b.cutoff_day)}｜交易日数：${b.trading_days}</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="left">检查项</th><th class="left">实算结果</th></tr></thead>
+          <tbody>
+            <tr><td class="left">交易日轴</td><td class="left">${esc(JSON.stringify(a.calendar))}</td></tr>
+            <tr><td class="left">原 16 次 (dd_10)</td><td class="left">触发 ${a.dd_10.triggered}，有效 ${a.dd_10.valid}，上涨 ${a.dd_10.up}，中位数 ${fmtPct(a.dd_10.median_ret)}，按年 ${esc(JSON.stringify(a.dd_10.by_year))}，2026-10-16 收益 ${fmtPct(a.dd_10.neg_example_ret)}</td></tr>
+            <tr><td class="left">深度回撤 ≥15% (dd_15 独立去重)</td><td class="left">有效 ${a.dd_15.valid}，中位数 ${fmtPct(a.dd_15.median_ret)}</td></tr>
+            <tr><td class="left">第二轮 T+1 回归（大盘涨设备跌）</td><td class="left">扩份 ${a.r2_t1.expanded_valid} vs 未扩份 ${a.r2_t1.not_expanded_valid}，差 ${fmtPts(a.r2_t1.median_spread_pct)}</td></tr>
+            <tr><td class="left">第二轮 T+2 回归（重新去重）</td><td class="left">扩份 ${a.r2_t2.expanded_valid} vs 未扩份 ${a.r2_t2.not_expanded_valid}，差 ${fmtPts(a.r2_t2.median_spread_pct)}</td></tr>
+            <tr><td class="left">本地第二轮 events.csv 交叉核查</td><td class="left">${a.validation_csv.present ? (a.validation_csv.matched ? '日期完全一致' : '存在差异：' + esc(JSON.stringify(a.validation_csv.diff_dates))) : '本地未发现该文件（已由原函数在内存复现）'}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      ${b.ok ? '' : `<h3>差异明细</h3><pre style="white-space:pre-wrap;font-size:12px;background:#fef2f2;padding:10px;border-radius:6px;overflow-x:auto">${esc(JSON.stringify(b.diffs, null, 2))}</pre>`}
+    </div>
+  `;
+}
+
+document.querySelectorAll('#main-tabs .tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#main-tabs .tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(btn.dataset.tab).classList.add('active');
+  });
+});
+
+renderHeader();
+renderPartA();
+renderPartB();
+renderPartC();
+renderPartD();
+renderBaseline();
+</script>
+</body>
+</html>

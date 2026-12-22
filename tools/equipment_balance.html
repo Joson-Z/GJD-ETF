@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 588170 放量上涨与超跌程度可比性检验（第六轮）</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--ink:#161d29;--muted:#5a6578;--line:#e3e7ef;--pos-c:#1e56a0;--ctrl-c:#d97706;--ok:#0f7b4c;--neg:#b92b27;--warn:#9a5b00;--warn-bg:#fff8e6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.5;font-size:14px}
+.wrap{max-width:1080px;margin:0 auto;padding:16px}
+.header,.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+.header h1{margin:0 0 6px;font-size:19px;line-height:1.3}
+.meta{color:var(--muted);font-size:12px;display:flex;flex-wrap:wrap;gap:6px 14px}
+.banner{padding:10px 14px;border-radius:10px;background:var(--warn-bg);border:1px solid #f0d58c;color:var(--warn);font-size:13px;margin-bottom:14px}
+.banner.err{background:#fdecea;border-color:#f5b7b1;color:var(--neg)}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.kpi .lbl{font-size:12px;color:var(--muted);margin-bottom:4px}
+.kpi .val{font-size:20px;font-weight:700;word-break:break-word}
+.kpi .sub{font-size:11px;color:var(--muted);margin-top:4px}
+.ok{color:var(--ok)}.neg{color:var(--neg)}
+.scatter-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(240px,1fr);gap:14px;align-items:start}
+.svg-box{width:100%;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:#fcfdff;padding:6px}
+svg{width:100%;height:auto;display:block}
+.pt{cursor:pointer;transition:opacity .15s}
+.pt:hover{opacity:.8}
+.inspector{background:#f9fafc;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px}
+.inspector h3{margin:0 0 8px;font-size:14px}
+.inspector dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 10px}
+.inspector dt{color:var(--muted)}
+.inspector dd{margin:0;font-weight:500}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+summary{cursor:pointer;font-weight:600;font-size:15px}
+.tbl-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:520px}
+th,td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{background:#f9fafc;font-weight:600;white-space:nowrap}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.note{font-size:12px;color:var(--muted);margin:6px 0}
+.hidden{display:none!important}
+@media (max-width:760px){.scatter-grid{grid-template-columns:1fr}}
+@media (max-width:480px){.wrap{padding:10px}.kpi .val{font-size:18px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <h1>观潮 · 588170 放量上涨与超跌程度可比性检验（第六轮）</h1>
+    <div class="meta" id="meta-line"></div>
+  </div>
+
+  <div id="baseline-banner" class="banner err hidden"></div>
+
+  <div id="directional-root">
+    <div id="zero-pair-banner" class="banner hidden"></div>
+    <div id="judgement-banner" class="banner"></div>
+
+    <div class="kpi-grid" id="hero-kpis"></div>
+
+    <div class="card">
+      <h2 style="margin:0 0 6px;font-size:16px">起点分布与历史配对散点图（横轴 D：回撤深度%，纵轴 U：次日涨幅%）</h2>
+      <p class="note">蓝圆 = 放量上涨，橙菱 = 未放量上涨，虚线 = 历史有效配对。点击任意散点查看日期、历史候选、限差与结果。</p>
+      <div class="scatter-grid">
+        <div class="svg-box"><svg id="scatter-svg" viewBox="0 0 620 340" role="img" aria-label="回撤深度与次日涨幅散点图"></svg></div>
+        <div class="inspector" id="scatter-inspector"><h3>事件详情</h3><p class="note">点击左侧任意散点查看详情。</p></div>
+      </div>
+    </div>
+
+    <details open id="sec-pairs">
+      <summary>A / B. 起点覆盖检查与历史严格配对明细</summary>
+      <p class="note" id="cov-summary"></p>
+      <div class="tbl-wrap"><table><thead><tr>
+        <th>放量日</th><th class="num">D(%)</th><th class="num">U(%)</th><th class="num">历史已完结</th>
+        <th class="num">限差内</th><th>状态</th><th>对照日</th><th class="num">逐对相对行业差</th><th>说明</th>
+      </tr></thead><tbody id="pairs-body"></tbody></table></div>
+    </details>
+
+    <details id="sec-strata">
+      <summary>C1. 固定回撤深度分层（[10%,15%) / [15%,20%) / ≥20%）</summary>
+      <p class="note" id="strata-note"></p>
+      <div class="tbl-wrap"><table><thead><tr>
+        <th>D 区间</th><th class="num">放量人数</th><th class="num">未放量人数</th>
+        <th class="num">放量 Y 中位</th><th class="num">未放量 Y 中位</th><th class="num">组间差</th>
+        <th class="num">剩余 U 差</th><th class="num">剩余 T 涨跌差</th>
+      </tr></thead><tbody id="strata-body"></tbody></table></div>
+    </details>
+
+    <details id="sec-influence">
+      <summary>C2. 逐笔剔除（LOO）与逐季剔除（LOQO）敏感性</summary>
+      <p class="note" id="infl-note"></p>
+      <div class="tbl-wrap"><table><thead><tr>
+        <th>维度</th><th>剔除对象</th><th>原属分组</th><th class="num">剩余人数(放/未)</th>
+        <th class="num">剩余差值</th><th class="num">较原差变化</th><th>是否变号</th>
+      </tr></thead><tbody id="infl-body"></tbody></table></div>
+    </details>
+  </div>
+</div>
+
+<script>
+const DATA = __BALANCE_DATA_JSON__;
+
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function fmtPts(v){if(v===null||v===undefined||Number.isNaN(v))return'—';return(v>=0?'+':'')+Number(v).toFixed(2)+' 个百分点';}
+function fmtPct(v){if(v===null||v===undefined||Number.isNaN(v))return'—';return(v>=0?'+':'')+Number(v).toFixed(2)+'%';}
+function clsNum(v){if(v===null||v===undefined)return'';return v>0?'ok':(v<0?'neg':'');}
+
+document.getElementById('meta-line').innerHTML =
+  `<span>区间：${esc(DATA.meta.fixed_range[0])} 至 ${esc(DATA.meta.fixed_range[1])}（${DATA.meta.trading_days}日）</span>`+
+  `<span>限差：|ΔD| ≤ ${DATA.meta.tolerance_D_pts}、|ΔU| ≤ ${DATA.meta.tolerance_U_pts}</span>`+
+  `<span>${esc(DATA.meta.exploratory_disclaimer)}</span>`;
+
+if(!DATA.baseline || !DATA.baseline.ok){
+  const bb = document.getElementById('baseline-banner');
+  bb.classList.remove('hidden');
+  const diffs = (DATA.baseline && DATA.baseline.diffs) || [];
+  bb.innerHTML = `<strong>第五轮基线核验失败（${esc(DATA.baseline && DATA.baseline.status)}）：已按规则隐藏全部方向性摘要。</strong>`+
+    (diffs.length ? '<ul style="margin:6px 0 0;padding-left:18px">'+diffs.slice(0,10).map(d=>`<li>${esc(d.day||'全局')} ${esc(d.field)}: 预期 ${esc(d.expected)}，实际 ${esc(d.actual)}（${esc(d.reason)}）</li>`).join('')+'</ul>' : '');
+  document.getElementById('directional-root').classList.add('hidden');
+} else {
+  const mt = DATA.matching;
+  if(mt.computable_pairs_count === 0){
+    const zb = document.getElementById('zero-pair-banner');
+    zb.classList.remove('hidden');
+    zb.textContent = '零可算配对提示：在严格历史先后（对照 T+7 ≤ 当前 T）与预设限差下，当前无可用配对，未放宽标准。';
+  }
+  document.getElementById('judgement-banner').textContent =
+    `可判断程度：${mt.judgement_note}（放量候选 ${mt.pos_candidate_count} 次，未放量候选 ${mt.ctrl_candidate_count} 次，可算配对 ${mt.computable_pairs_count} 对）。`;
+
+  document.getElementById('hero-kpis').innerHTML = [
+    {lbl:'放量 / 未放量候选数', val:`${mt.pos_candidate_count} / ${mt.ctrl_candidate_count}`, sub:'截至 T+1 收盘确认'},
+    {lbl:'历史严格可比对数', val:`${mt.computable_pairs_count} 对`, sub:`匹配 ${mt.matched_pairs_count} 对（跨年 ${mt.cross_year_pairs_count} 对）`},
+    {lbl:'逐对相对行业差（主指标）', val:fmtPts(mt.paired_y_diff_median), cls:clsNum(mt.paired_y_diff_median), sub:`逐对设备差 ${fmtPts(mt.paired_focus_diff_median)}`},
+    {lbl:'未匹配全样本原组差', val:fmtPts(mt.unmatched_full_sample_spread), cls:clsNum(mt.unmatched_full_sample_spread), sub:`全样本 ${mt.unmatched_full_sample_pos_n} vs ${mt.unmatched_full_sample_ctrl_n}（与逐对差区分）`}
+  ].map(k=>`<div class="kpi"><div class="lbl">${esc(k.lbl)}</div><div class="val ${k.cls||''}">${esc(k.val)}</div><div class="sub">${esc(k.sub)}</div></div>`).join('');
+
+  // Scatter plot (D on X, U on Y)
+  const cands = DATA.events.filter(e=>e.selected && (e.cand_group==='放量上涨'||e.cand_group==='未放量上涨'));
+  const svg = document.getElementById('scatter-svg');
+  const W=620, H=340, padL=54, padR=24, padT=20, padB=42;
+  const ds = cands.map(e=>e.D_pct), us = cands.map(e=>e.U_pct);
+  const dMin = ds.length ? Math.floor(Math.min(...ds)-1) : 10;
+  const dMax = ds.length ? Math.ceil(Math.max(...ds)+1) : 25;
+  const uMin = us.length ? Math.floor(Math.min(...us)-0.5) : 0;
+  const uMax = us.length ? Math.ceil(Math.max(...us)+0.5) : 6;
+  const xOf = d => padL + ((d - dMin) / Math.max(1e-6, dMax - dMin)) * (W - padL - padR);
+  const yOf = u => H - padB - ((u - uMin) / Math.max(1e-6, uMax - uMin)) * (H - padT - padB);
+
+  let htmlSvg = `<line x1="${padL}" y1="${H-padB}" x2="${W-padR}" y2="${H-padB}" stroke="#9aa5b8"/>`+
+    `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H-padB}" stroke="#9aa5b8"/>`+
+    `<text x="${(padL+W-padR)/2}" y="${H-8}" text-anchor="middle" font-size="12" fill="#5a6578">T 日回撤深度 D（%，正数）</text>`+
+    `<text x="16" y="${(padT+H-padB)/2}" text-anchor="middle" font-size="12" fill="#5a6578" transform="rotate(-90 16 ${(padT+H-padB)/2})">T+1 涨幅 U（%）</text>`;
+
+  for(let k=0;k<=4;k++){
+    const dv = dMin + (dMax-dMin)*k/4, xv = xOf(dv);
+    htmlSvg += `<line x1="${xv}" y1="${padT}" x2="${xv}" y2="${H-padB}" stroke="#eef1f6"/><text x="${xv}" y="${H-padB+15}" text-anchor="middle" font-size="11" fill="#5a6578">${dv.toFixed(1)}</text>`;
+    const uv = uMin + (uMax-uMin)*k/4, yv = yOf(uv);
+    htmlSvg += `<line x1="${padL}" y1="${yv}" x2="${W-padR}" y2="${yv}" stroke="#eef1f6"/><text x="${padL-6}" y="${yv+4}" text-anchor="end" font-size="11" fill="#5a6578">${uv.toFixed(1)}</text>`;
+  }
+
+  const byDay = Object.fromEntries(cands.map(e=>[e.day, e]));
+  mt.pairs.filter(p=>p.matched && byDay[p.pos_day] && byDay[p.ctrl_day]).forEach(p=>{
+    const a = byDay[p.pos_day], b = byDay[p.ctrl_day];
+    htmlSvg += `<line x1="${xOf(a.D_pct)}" y1="${yOf(a.U_pct)}" x2="${xOf(b.D_pct)}" y2="${yOf(b.U_pct)}" stroke="#1e56a0" stroke-dasharray="4 3" stroke-width="1.5"/>`;
+  });
+
+  cands.forEach((e, idx)=>{
+    const x = xOf(e.D_pct), y = yOf(e.U_pct);
+    if(e.cand_group==='放量上涨'){
+      htmlSvg += `<circle class="pt" data-day="${esc(e.day)}" cx="${x}" cy="${y}" r="7" fill="#1e56a0" stroke="#fff" stroke-width="1.5"/>`;
+    } else {
+      htmlSvg += `<polygon class="pt" data-day="${esc(e.day)}" points="${x},${y-7} ${x+7},${y} ${x},${y+7} ${x-7},${y}" fill="#d97706" stroke="#fff" stroke-width="1.5"/>`;
+    }
+  });
+  svg.innerHTML = htmlSvg;
+
+  const pairByPos = Object.fromEntries(mt.pairs.map(p=>[p.pos_day, p]));
+  function inspectEvent(day){
+    const e = byDay[day]; if(!e) return;
+    const p = pairByPos[day];
+    const box = document.getElementById('scatter-inspector');
+    box.innerHTML = `<h3>${esc(e.day)}（${esc(e.cand_group)}）</h3><dl>`+
+      `<dt>回撤深度 D</dt><dd>${Number(e.D_pct).toFixed(2)}%</dd>`+
+      `<dt>T+1 涨幅 U</dt><dd>${fmtPct(e.U_pct)}</dd>`+
+      `<dt>T 日涨跌</dt><dd>${fmtPct(e.t_ret)}</dd>`+
+      `<dt>相对行业 5 日 Y</dt><dd>${fmtPts(e.rel_industry_5d)}</dd>`+
+      (p ? `<dt>历史已完结对照</dt><dd>${p.hist_completed_count} 个（限差内 ${p.within_tol_count} 个）</dd>`+
+           `<dt>匹配结果</dt><dd>${esc(p.match_status)}${p.ctrl_day?' → '+esc(p.ctrl_day):''}</dd>`+
+           `<dt>说明</dt><dd>${esc(p.unmatched_reason||'历史限差内有效配对')}</dd>`
+         : `<dt>角色</dt><dd>未放量上涨候选（T+7: ${esc(e.t7_day||'未完结')}）</dd>`) +
+      `</dl>`;
+  }
+  svg.querySelectorAll('.pt').forEach(el=>el.addEventListener('click',()=>inspectEvent(el.getAttribute('data-day'))));
+  if(cands.length) inspectEvent(cands[0].day);
+
+  // Coverage & pairs table
+  const cf = DATA.coverage.features;
+  const ovTxt = k => cf[k].overlap.has_overlap ? `[${cf[k].overlap.low}, ${cf[k].overlap.high}]` : '空';
+  document.getElementById('cov-summary').textContent =
+    `描述性范围交集（不用于配对）— D(%)：${ovTxt('D_pct')}；U(%)：${ovTxt('U_pct')}；T日涨跌(%)：${ovTxt('t_ret')}。`;
+  document.getElementById('pairs-body').innerHTML = mt.pairs.map(p=>`<tr>
+    <td>${esc(p.pos_day)}</td><td class="num">${Number(p.pos_D_pct).toFixed(2)}</td><td class="num">${fmtPct(p.pos_U_pct)}</td>
+    <td class="num">${p.hist_completed_count}</td><td class="num">${p.within_tol_count}</td>
+    <td>${esc(p.match_status)}</td><td>${esc(p.ctrl_day||'—')}</td>
+    <td class="num ${clsNum(p.pair_y_diff)}">${fmtPts(p.pair_y_diff)}</td>
+    <td>${esc(p.unmatched_reason||(p.cross_year?'跨年配对':'—'))}</td></tr>`).join('') || '<tr><td colspan="9">无放量上涨候选</td></tr>';
+
+  // Strata table
+  const st = DATA.drawdown_strata;
+  document.getElementById('strata-note').textContent =
+    `仅拆分第五轮有效主样本（放量合计 ${st.pos_sum}、未放量合计 ${st.ctrl_sum}，守恒：${st.counts_conserved?'是':'否'}）。单边有样本时保留该侧数据，不推算另一侧。`;
+  document.getElementById('strata-body').innerHTML = st.bins.map(b=>`<tr>
+    <td>${esc(b.bin)}</td><td class="num">${b.pos_n}</td><td class="num">${b.ctrl_n}</td>
+    <td class="num">${fmtPts(b.pos_y_median)}</td><td class="num">${fmtPts(b.ctrl_y_median)}</td>
+    <td class="num ${clsNum(b.y_spread)}">${fmtPts(b.y_spread)}</td>
+    <td class="num">${fmtPts(b.u_diff)}</td><td class="num">${fmtPts(b.t_ret_diff)}</td></tr>`).join('');
+
+  // Influence table
+  const loo = DATA.influence.leave_one_out, loqo = DATA.influence.leave_one_quarter_out;
+  document.getElementById('infl-note').textContent =
+    `逐笔剔除范围 ${fmtPts(loo.min_spread)} 至 ${fmtPts(loo.max_spread)}（最大影响：${(loo.most_influential_keys||[]).join('、')||'—'}）；`+
+    `逐季剔除可算 ${loqo.computable_count}/${loqo.total_drops} 次，范围 ${fmtPts(loqo.min_spread)} 至 ${fmtPts(loqo.max_spread)}。`;
+  const allInfl = (loo.rows||[]).concat(loqo.rows||[]);
+  document.getElementById('infl-body').innerHTML = allInfl.map(r=>`<tr>
+    <td>${r.mode==='event'?'逐笔':'逐季'}</td><td>${esc(r.dropped_key)}</td><td>${esc(r.dropped_group)}</td>
+    <td class="num">${r.pos_n} / ${r.ctrl_n}</td>
+    <td class="num ${clsNum(r.spread)}">${r.computable?fmtPts(r.spread):'不可算'}</td>
+    <td class="num">${r.computable?fmtPts(r.delta_from_orig):'—'}</td>
+    <td>${r.sign_flipped===null?'不可算':(r.sign_flipped?'变号':'同号')}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>

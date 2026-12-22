@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>观潮 · 588170 深度回撤后的量价表现与行业对照（第五轮）</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--ink:#161d29;--muted:#5a6578;--line:#e3e7ef;--accent:#1e56a0;--pos:#0f7b4c;--neg:#b92b27;--warn:#9a5b00;--warn-bg:#fff8e6;--chip:#eef3fb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.5;font-size:14px}
+.wrap{max-width:1080px;margin:0 auto;padding:16px}
+.header{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:14px}
+.header h1{margin:0 0 6px;font-size:19px;line-height:1.3}
+.meta{color:var(--muted);font-size:12px;display:flex;flex-wrap:wrap;gap:8px 16px}
+.banner{padding:10px 14px;border-radius:10px;background:var(--warn-bg);border:1px solid #f0d58c;color:var(--warn);font-size:13px;margin-bottom:14px}
+.banner.err{background:#fdecea;border-color:#f5b7b1;color:var(--neg)}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.kpi .lbl{font-size:12px;color:var(--muted);margin-bottom:4px}
+.kpi .val{font-size:20px;font-weight:700;word-break:break-word}
+.kpi .sub{font-size:11px;color:var(--muted);margin-top:4px}
+.pos{color:var(--pos)}.neg{color:var(--neg)}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.tabs button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:7px 12px;border-radius:8px;cursor:pointer;font-size:13px}
+.tabs button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+.card h2{margin:0 0 10px;font-size:16px}
+.note{font-size:12px;color:var(--muted);margin:6px 0}
+.tbl-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:520px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{background:#f9fafc;font-weight:600;white-space:nowrap}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:10px}
+select{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:13px}
+.pill{display:inline-block;padding:2px 7px;border-radius:999px;background:var(--chip);font-size:12px}
+.hidden{display:none}
+@media (max-width:480px){.wrap{padding:10px}.kpi .val{font-size:18px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <h1>观潮 · 588170 深度回撤后的量价表现与行业历史对照（第五轮）</h1>
+    <div class="meta" id="meta-line"></div>
+  </div>
+
+  <div id="baseline-banner" class="banner hidden"></div>
+  <div id="sample-banner" class="banner"></div>
+
+  <div class="kpi-grid" id="hero-kpis"></div>
+
+  <div class="tabs" id="main-tabs">
+    <button data-tab="vol_up_vs_novol_up" class="active">主比较·放量上涨</button>
+    <button data-tab="vol_up_vs_vol_down">次一·放量涨跌</button>
+    <button data-tab="vol_up_recover_vs_unrecover">次二·收复前跌</button>
+    <button data-tab="vol_down_vs_novol_down">对照·放量下跌</button>
+    <button data-tab="matrix_2x3">2×3 量价分布</button>
+    <button data-tab="joint_2x2">放量×扩份 2×2</button>
+    <button data-tab="industry">行业历史对照</button>
+    <button data-tab="sensitivity">分年与重叠</button>
+    <button data-tab="baseline">第四轮基线</button>
+  </div>
+
+  <div class="card" id="tab-content"></div>
+
+  <div class="card">
+    <h2>588170 样本明细（共同期 2025-04-08 至 2026-12-17）</h2>
+    <div class="toolbar">
+      <label for="detail-filter">筛选：</label>
+      <select id="detail-filter">
+        <option value="selected">仅入选事件</option>
+        <option value="main_pos">主比较正组（放量上涨）</option>
+        <option value="main_ctrl">主比较对照组（未放量上涨）</option>
+        <option value="counterexample">主比较正组反例</option>
+        <option value="occupied">被占用事件</option>
+        <option value="excluded">无效/缺失结果</option>
+        <option value="all">全部原始触发</option>
+      </select>
+      <span>当前条数：<strong id="detail-count">0</strong></span>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>触发日</th><th>去重</th><th>量能</th><th>T+1方向</th><th>收复T跌</th><th>扩份</th>
+            <th class="num">T日回撤</th><th class="num">T+1涨跌</th><th class="num">设备5日</th>
+            <th class="num">相对行业</th><th class="num">持有MDD</th><th>状态/排除</th>
+          </tr>
+        </thead>
+        <tbody id="detail-body"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+const DATA = __VOLUME_DATA_JSON__;
+
+function fmtPts(v){if(v===null||v===undefined||Number.isNaN(v))return'—';return(v>=0?'+':'')+Number(v).toFixed(2)+' 个百分点';}
+function fmtPct(v){if(v===null||v===undefined||Number.isNaN(v))return'—';return(v>=0?'+':'')+Number(v).toFixed(2)+'%';}
+function clsNum(v){if(v===null||v===undefined)return'';return v>0?'pos':(v<0?'neg':'');}
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+const mainC = DATA.comparisons.vol_up_vs_novol_up;
+document.getElementById('meta-line').innerHTML =
+  `<span>共同期：${esc(DATA.meta.common_range[0])} 至 ${esc(DATA.meta.common_range[1])}（${DATA.meta.common_days_count}日）</span>`+
+  `<span>早期行业：${esc(DATA.meta.early_range[0])} 至 ${esc(DATA.meta.early_range[1])}（${DATA.meta.early_days_count}日）</span>`+
+  `<span>窗口：${esc(DATA.meta.holding_window)}</span>`;
+
+const verified = DATA.baseline.ok === true && DATA.baseline.allow_directional_conclusion === true;
+if(!verified){
+  const bb = document.getElementById('baseline-banner');
+  bb.classList.remove('hidden');
+  bb.classList.add('err');
+  bb.textContent = `第四轮基线待核验（${DATA.baseline.status}）。请先核对下方差异与事件明细。`;
+  document.getElementById('sample-banner').hidden = true;
+  document.querySelectorAll('#main-tabs button:not([data-tab="baseline"])').forEach(btn=>btn.remove());
+  document.querySelector('#detail-filter option[value="counterexample"]').remove();
+} else {
+document.getElementById('sample-banner').textContent =
+  `样本限制提示：主比较放量上涨有效配对 ${mainC.pos.industry_paired_valid} 次、未放量上涨 ${mainC.ctrl.industry_paired_valid} 次。`+
+  (mainC.insufficient ? ` ${mainC.insufficient_note}。` : ' 样本量达到 20 次门槛。');
+
+document.getElementById('hero-kpis').innerHTML = [
+  {lbl:'放量上涨（正组）配对数', val:`${mainC.pos.industry_paired_valid} 次`, sub:`入选 ${mainC.pos.triggered} / 设备有效 ${mainC.pos.focus_valid}`},
+  {lbl:'未放量上涨（对照）配对数', val:`${mainC.ctrl.industry_paired_valid} 次`, sub:`入选 ${mainC.ctrl.triggered} / 设备有效 ${mainC.ctrl.focus_valid}`},
+  {lbl:'主比较相对行业差值', val:fmtPts(mainC.rel_industry_spread), cls:clsNum(mainC.rel_industry_spread), sub:`正组 ${fmtPts(mainC.pos.rel_industry_median)} vs 对照 ${fmtPts(mainC.ctrl.rel_industry_median)}`},
+  {lbl:'588170 样本池', val:`${DATA.pool_588170.selected_events} 入选`, sub:`原始 ${DATA.pool_588170.raw_triggers} / 被占用 ${DATA.pool_588170.occupied_events}`},
+  {lbl:'主比较正组反例数', val:`${mainC.counterexamples.length} 次`, sub:'亏损或上涨未跑赢行业'}
+].map(k=>`<div class="kpi"><div class="lbl">${esc(k.lbl)}</div><div class="val ${k.cls||''}">${esc(k.val)}</div><div class="sub">${esc(k.sub)}</div></div>`).join('');
+
+}
+
+function renderComp(c){
+  const rows = [
+    ['正组：'+c.pos_name, c.pos],
+    ['对照组：'+c.ctrl_name, c.ctrl]
+  ].map(([name,g])=>`<tr>
+    <td>${esc(name)}</td><td class="num">${g.triggered}</td><td class="num">${g.focus_valid}</td><td class="num">${g.industry_paired_valid}</td>
+    <td class="num">${g.up_count} / ${g.beat_industry_count} / ${g.up_and_beat_count}</td>
+    <td class="num ${clsNum(g.focus_median)}">${fmtPct(g.focus_median)}</td>
+    <td class="num ${clsNum(g.rel_industry_median)}">${fmtPts(g.rel_industry_median)}</td>
+    <td class="num">${fmtPct(g.mdd_median)} / ${fmtPct(g.mdd_worst)}</td>
+    <td class="num">${fmtPct(g.t_dd_median)} / ${fmtPct(g.t_ret_median)} / ${fmtPct(g.t1_ret_median)}</td>
+  </tr>`).join('');
+
+  const ces = c.counterexamples.length
+    ? c.counterexamples.map(x=>`<li>${esc(x.day)}（${esc(x.type)}）：设备5日 ${fmtPct(x.target_5d_ret)}，相对行业 ${fmtPts(x.rel_industry_5d)}，MDD ${fmtPct(x.target_mdd_5d)}</li>`).join('')
+    : '<li>无反例</li>';
+
+  return `<h2>${esc(c.title)}</h2>
+    <p class="note">共同条件：${esc(c.condition)} ｜ 相对行业组间差：<strong class="${clsNum(c.rel_industry_spread)}">${fmtPts(c.rel_industry_spread)}</strong> ｜ 设备绝对差：${fmtPts(c.focus_spread)} ${c.insufficient?'｜ <span class="pill">'+esc(c.insufficient_note)+'</span>':''}</p>
+    <div class="tbl-wrap"><table><thead><tr>
+      <th>分组</th><th class="num">入选</th><th class="num">设备有效</th><th class="num">行业配对</th>
+      <th class="num">涨/赢/涨且赢</th><th class="num">设备中位</th><th class="num">相对行业中位</th>
+      <th class="num">MDD中位/最差</th><th class="num">起点(回撤/T跌/T+1)</th>
+    </tr></thead><tbody>${rows}</tbody></table></div>
+    <h3 style="font-size:14px;margin:12px 0 6px">正组反例（亏损或上涨未跑赢行业）</h3><ul style="margin:0;padding-left:18px">${ces}</ul>`;
+}
+
+function renderMatrix(){
+  const m = DATA.matrix_2x3;
+  const body = ['放量','未放量'].map(vs=>{
+    const tds = ['上涨','平盘','下跌'].map(dr=>{
+      const cell = m.cells[vs][dr];
+      return `<td class="num"><strong>${cell.selected}</strong>（有效${cell.focus_valid}/配对${cell.industry_paired_valid}）</td>`;
+    }).join('');
+    return `<tr><td>${vs}</td>${tds}</tr>`;
+  }).join('');
+  return `<h2>2×3 量能 × T+1 价格方向计数表</h2>
+    <p class="note">信号缺失：${m.signal_missing_count} 次 ｜ 被占用：${m.occupied_count} 次 ｜ 无效结果：${m.invalid_outcome_count} 次 ｜ 量能持平(归未放量)：${m.vol_flat_count} 次 ｜ 价格平盘：${m.t1_flat_count} 次 ｜ 份额持平(归未扩份)：${m.share_flat_count} 次</p>
+    <div class="tbl-wrap"><table><thead><tr><th>T+1 量能</th><th class="num">上涨</th><th class="num">平盘（单列）</th><th class="num">下跌</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function renderJoint(){
+  const j = DATA.vol_share_2x2;
+  const body = ['扩份','未扩份'].map(sh=>{
+    const c1 = j.cells[sh+'_放量'], c2 = j.cells[sh+'_未放量'];
+    const sp = sh==='扩份' ? j.vol_spread_in_expand : j.vol_spread_in_noexpand;
+    return `<tr><td>${sh}</td>
+      <td class="num">${c1.count} 次 ｜ ${fmtPts(c1.rel_industry_median)}</td>
+      <td class="num">${c2.count} 次 ｜ ${fmtPts(c2.rel_industry_median)}</td>
+      <td class="num ${clsNum(sp)}">${fmtPts(sp)}</td></tr>`;
+  }).join('');
+  return `<h2>放量 × 扩份 2×2 联合表（不要求次日收涨）</h2>
+    <p class="note">同批有效样本：${j.common_valid_count} 次 ｜ 两项差值之差（四格齐全才报告）：<strong>${fmtPts(j.did_spread)}</strong> ｜ ${esc(j.caveat)} ${j.insufficient?'｜ '+esc(j.insufficient_note):''}</p>
+    <div class="tbl-wrap"><table><thead><tr><th>T日份额</th><th class="num">T+1 放量（人数｜相对行业中位）</th><th class="num">T+1 未放量（人数｜相对行业中位）</th><th class="num">放量减未放量</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function renderIndustry(){
+  const ih = DATA.industry_history;
+  const covRows = [];
+  for(const iv of ['early','common']){
+    const c = ih.coverage[iv];
+    for(const [code, f] of Object.entries(c.funds)){
+      covRows.push(`<tr><td>${iv}</td><td>${code}</td><td class="num">${f.axis_days}</td><td class="num">${f.valid_close_days} / 缺${f.missing_close_days}</td><td class="num">${f.valid_volume_days} / 缺${f.missing_volume_days}</td></tr>`);
+    }
+  }
+  const prodRows = ['588170_common','512480_early','512480_common','159995_early','159995_common'].map(k=>{
+    const p = ih.products[k], m = p.main_hs300;
+    return `<tr><td>${k}</td><td class="num">${p.selected_events}</td>
+      <td class="num">${m.pos.hs300_paired_valid} ｜ ${fmtPct(m.pos.focus_median)} ｜ ${fmtPts(m.pos.rel_hs300_median)}</td>
+      <td class="num">${m.ctrl.hs300_paired_valid} ｜ ${fmtPct(m.ctrl.focus_median)} ｜ ${fmtPts(m.ctrl.rel_hs300_median)}</td>
+      <td class="num ${clsNum(m.rel_hs300_spread)}">${fmtPts(m.rel_hs300_spread)}</td></tr>`;
+  }).join('');
+  const ov = ih.date_overlap;
+  return `<h2>较长行业历史与跨产品对照（统一相对沪深 300）</h2>
+    <p class="note">${esc(ih.caveat)}</p>
+    <div class="tbl-wrap"><table><thead><tr><th>产品与区间</th><th class="num">入选</th><th class="num">放量上涨（配对｜绝对｜超300）</th><th class="num">未放量上涨（配对｜绝对｜超300）</th><th class="num">相对300差值</th></tr></thead><tbody>${prodRows}</tbody></table></div>
+    <p class="note">两只行业 ETF 有效触发日期重叠 — 早期全部入选有效：交集 ${ov.early.selected_hs300_valid.intersection_count} / 并集 ${ov.early.selected_hs300_valid.union_count}（主比较交集 ${ov.early.main_comp_hs300_valid.intersection_count} / 并集 ${ov.early.main_comp_hs300_valid.union_count}）；共同期全部入选有效：交集 ${ov.common.selected_hs300_valid.intersection_count} / 并集 ${ov.common.selected_hs300_valid.union_count}（主比较交集 ${ov.common.main_comp_hs300_valid.intersection_count} / 并集 ${ov.common.main_comp_hs300_valid.union_count}）。</p>
+    <h3 style="font-size:14px;margin:12px 0 6px">行情与成交量覆盖</h3>
+    <div class="tbl-wrap"><table><thead><tr><th>区间</th><th>基金</th><th class="num">轴日数</th><th class="num">收盘价有效/缺失</th><th class="num">成交量有效/缺失</th></tr></thead><tbody>${covRows.join('')}</tbody></table></div>`;
+}
+
+function renderSensitivity(){
+  const y25 = DATA.by_year['2025'], y26 = DATA.by_year['2026'], ov = DATA.overlap_sensitivity;
+  const rows = [y25, y26, ov].map(c=>`<tr><td>${esc(c.title)}</td><td class="num">${c.pos.industry_paired_valid}</td><td class="num">${c.ctrl.industry_paired_valid}</td>
+    <td class="num">${fmtPts(c.pos.rel_industry_median)}</td><td class="num">${fmtPts(c.ctrl.rel_industry_median)}</td>
+    <td class="num ${clsNum(c.rel_industry_spread)}">${fmtPts(c.rel_industry_spread)}</td></tr>`).join('');
+  return `<h2>分年拆解与允许重叠敏感性检验（主比较）</h2>
+    <p class="note">分年拆解不重新选样；${esc(ov.correlation_note)}</p>
+    <div class="tbl-wrap"><table><thead><tr><th>子集/检验</th><th class="num">放量上涨配对</th><th class="num">未放量上涨配对</th><th class="num">正组相对行业</th><th class="num">对照相对行业</th><th class="num">组间差</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function renderBaseline(){
+  const b = DATA.baseline;
+  const diffs = (b.diffs||[]).length
+    ? '<ul>'+b.diffs.map(d=>`<li>${esc(d.day||'全局')} ${esc(d.field)}: 预期 ${esc(d.expected)}，实际 ${esc(d.actual)}（${esc(d.reason)}）</li>`).join('')+'</ul>'
+    : verified ? '<p class="note">无差异，与第四轮冻结基线完全一致。</p>' : '<p class="note">核验尚未完成。</p>';
+  return `<h2>第四轮冻结基线核验</h2>
+    <p class="note">核验状态：<strong>${esc(b.status)}</strong> ｜ 原 CSV 交叉核对：${b.csv_cross_checked?'已核对':'未发现原 CSV（仅内存核验）'}</p>${diffs}`;
+}
+
+function showTab(tab){
+  if(!verified) tab = 'baseline';
+  document.querySelectorAll('#main-tabs button').forEach(btn=>btn.classList.toggle('active', btn.dataset.tab===tab));
+  const box = document.getElementById('tab-content');
+  if(DATA.comparisons[tab]) box.innerHTML = renderComp(DATA.comparisons[tab]);
+  else if(tab==='matrix_2x3') box.innerHTML = renderMatrix();
+  else if(tab==='joint_2x2') box.innerHTML = renderJoint();
+  else if(tab==='industry') box.innerHTML = renderIndustry();
+  else if(tab==='sensitivity') box.innerHTML = renderSensitivity();
+  else box.innerHTML = renderBaseline();
+}
+
+document.querySelectorAll('#main-tabs button').forEach(btn=>btn.addEventListener('click',()=>showTab(btn.dataset.tab)));
+showTab(verified ? 'vol_up_vs_novol_up' : 'baseline');
+
+const ceDays = new Set(mainC.counterexamples.map(x=>x.day));
+function renderDetail(flt){
+  const rows = DATA.events_588170.filter(e=>{
+    if(flt==='selected') return e.selected;
+    if(flt==='main_pos') return e.selected && e.comp_main_group==='正组';
+    if(flt==='main_ctrl') return e.selected && e.comp_main_group==='对照组';
+    if(flt==='counterexample') return e.selected && ceDays.has(e.day);
+    if(flt==='occupied') return !e.selected;
+    if(flt==='excluded') return e.selected && (e.outcome_status!=='有效' || e.vol_status==='缺失' || e.t1_dir==='缺失');
+    return true;
+  });
+  document.getElementById('detail-count').textContent = String(rows.length);
+  document.getElementById('detail-body').innerHTML = rows.map(e=>`<tr>
+    <td>${esc(e.day)}</td><td>${esc(e.dedup_status)}</td><td>${esc(e.vol_status)}${e.vol_flat?'(平)':''}</td>
+    <td>${esc(e.t1_dir)}</td><td>${esc(e.recover_status)}</td><td>${esc(e.share_status)}${e.share_flat?'(平)':''}</td>
+    <td class="num">${fmtPct(e.dd_depth)}</td><td class="num">${fmtPct(e.t1_ret)}</td>
+    <td class="num ${clsNum(e.target_5d_ret)}">${fmtPct(e.target_5d_ret)}</td>
+    <td class="num ${clsNum(e.rel_industry_5d)}">${fmtPts(e.rel_industry_5d)}</td>
+    <td class="num">${fmtPct(e.target_mdd_5d)}</td><td>${esc(e.exclude_reason||e.outcome_status)}</td>
+  </tr>`).join('');
+}
+document.getElementById('detail-filter').addEventListener('change', e=>renderDetail(e.target.value));
+renderDetail('selected');
+</script>
+</body>
+</html>

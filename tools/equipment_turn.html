@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>588170 深度回撤后次日迹象研究（第四轮离线复核页）</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --ink: #17202a;
+    --muted: #566573;
+    --border: #dfe4ea;
+    --accent: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --pos: #b91c1c;
+    --neg: #15803d;
+    --warn: #92400e;
+    --warn-bg: #fffbeb;
+    --warn-bd: #f59e0b;
+    --err: #991b1b;
+    --err-bg: #fef2f2;
+    --err-bd: #ef4444;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .page { max-width: 1060px; margin: 0 auto; padding: 16px 12px 48px; }
+  header, .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    margin-bottom: 14px;
+    min-width: 0;
+  }
+  h1 { margin: 0 0 6px; font-size: 19px; line-height: 1.3; }
+  h2 { margin: 0 0 10px; font-size: 16px; line-height: 1.35; }
+  h3 { margin: 14px 0 8px; font-size: 14px; }
+  .subtitle { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; word-break: break-word; }
+  .banner { border-radius: 8px; padding: 10px 12px; font-size: 12.5px; margin-bottom: 10px; word-break: break-word; }
+  .banner-warn { background: var(--warn-bg); border: 1px solid var(--warn-bd); color: var(--warn); }
+  .banner-err { background: var(--err-bg); border: 1px solid var(--err-bd); color: var(--err); font-weight: 600; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  @media (max-width: 720px) { .kpi-grid { grid-template-columns: 1fr; } }
+  .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+  .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .kpi-val { font-size: 20px; font-weight: 700; line-height: 1.25; margin-bottom: 4px; word-break: break-word; }
+  .kpi-sub { font-size: 12px; color: var(--muted); word-break: break-word; }
+  .tabs, .sub-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .tab-btn, .sub-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--ink);
+    border-radius: 7px;
+    padding: 7px 12px;
+    font-size: 13px;
+    cursor: pointer;
+    line-height: 1.2;
+  }
+  .tab-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .sub-btn { font-size: 12.5px; padding: 5px 10px; background: #f8fafc; }
+  .sub-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; white-space: nowrap; }
+  th, td { border-bottom: 1px solid var(--border); padding: 6px 8px; text-align: right; }
+  th:first-child, td:first-child, th.left, td.left { text-align: left; }
+  th { background: #f8fafc; color: var(--muted); font-weight: 600; }
+  .pos { color: var(--pos); font-weight: 600; }
+  .neg { color: var(--neg); font-weight: 600; }
+  .muted { color: var(--muted); }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11.5px; border: 1px solid var(--border); background: #f8fafc; }
+  .tag-warn { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn); }
+  .note { font-size: 12.5px; color: var(--muted); margin: 6px 0; word-break: break-word; }
+  .filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; font-size: 12.5px; }
+  select { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12.5px; background: #fff; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>588170 深度回撤后次日迹象研究（第四轮）</h1>
+    <p class="subtitle" id="meta-line">加载中…</p>
+    <div class="banner banner-warn">
+      <strong>局限与声明：</strong>本页为已看过历史样本的探索性样本内描述，<strong>严禁据此生成买卖建议、交易信号或预测概率</strong>。统一 T+1 收盘确认、T+2 收盘起算至 T+7 收盘结束；未复权收盘价不代表分红再投资收益；缺少盘中真实披露时戳；无法推断资金身份、收益因果或实盘可得性。
+    </div>
+    <div id="baseline-alert"></div>
+  </header>
+
+  <section class="kpi-grid" id="hero-kpis"></section>
+
+  <nav class="tabs" id="main-tabs">
+    <button class="tab-btn active" data-tab="rel_turn">主问题：相对强弱反转</button>
+    <button class="tab-btn" data-tab="ind_stabilize">次问题 1：行业止跌</button>
+    <button class="tab-btn" data-tab="vol_expand">次问题 2：设备放量</button>
+    <button class="tab-btn" data-tab="share_expand">参照：T 日扩份</button>
+    <button class="tab-btn" data-tab="comparability">同批日期可比性</button>
+    <button class="tab-btn" data-tab="sensitivity">重叠对照与分年</button>
+    <button class="tab-btn" data-tab="baseline">第三轮冻结基线</button>
+  </nav>
+
+  <section id="panel-comp" class="panel active"></section>
+  <section id="panel-comparability" class="panel"></section>
+  <section id="panel-sensitivity" class="panel"></section>
+  <section id="panel-baseline" class="panel"></section>
+</div>
+
+<script>
+const DATA = __TURN_DATA__;
+
+function esc(s) {
+  if (s === null || s === undefined) return '';
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtPct(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  const n = Number(v);
+  return (n > 0 ? '+' : '') + n.toFixed(2) + '%';
+}
+function fmtPts(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  const n = Number(v);
+  return (n > 0 ? '+' : '') + n.toFixed(2) + ' 点';
+}
+function fmtRaw(v, digits = 4) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '—';
+  return Number(v).toFixed(digits);
+}
+function clsVal(v) {
+  if (v === null || v === undefined) return 'muted';
+  const n = Number(v);
+  return n > 0 ? 'pos' : (n < 0 ? 'neg' : 'muted');
+}
+function warnTag(flag, text) {
+  return flag ? ` <span class="tag tag-warn">${esc(text || '样本不足，无法判断是否稳定')}</span>` : '';
+}
+
+const COMP_META = {
+  rel_turn: { labelField: 'rel_turn_label', desc: '起点：R(T) ≤ 0；正组：R(T+1) > 0；对照组：R(T+1) ≤ 0' },
+  ind_stabilize: { labelField: 'ind_stab_label', desc: '起点：I(T) < 0；正组：I(T+1) ≥ 0；对照组：I(T+1) < 0' },
+  vol_expand: { labelField: 'vol_exp_label', desc: '起点：T−4 至 T 成交量均有效；正组：Vol(T+1) > 前 5 日中位数；对照组：≤ 中位数' },
+  share_expand: { labelField: 'share_exp_label', desc: '起点：T 与 T−1 份额均有效；正组：T 日份额增加；对照组：持平或减少' },
+};
+
+let activeTab = 'rel_turn';
+let detailFilter = 'selected';
+
+function renderHeader() {
+  const m = DATA.meta;
+  const p = DATA.pool;
+  const b = DATA.baseline;
+  const rel = DATA.comparisons.rel_turn;
+  const stopped = !b.ok;
+
+  document.getElementById('meta-line').textContent =
+    `固定窗口：${m.fixed_start} 至 ${m.fixed_end}（sh000300 共 ${m.trading_days} 个交易日）｜统一事件池：原始触发 ${p.raw_triggers}，入选 ${p.selected_events}，被占用 ${p.occupied_events}`;
+
+  const alertEl = document.getElementById('baseline-alert');
+  if (stopped) {
+    alertEl.innerHTML = `<div class="banner banner-err">⚠️ 第三轮冻结基线状态：${esc(b.status)}（未通过或未验证），已禁用方向性结论，仅展示诊断与原始明细。</div>`;
+  } else {
+    alertEl.innerHTML = '';
+  }
+
+  document.getElementById('hero-kpis').innerHTML = `
+    <div class="kpi">
+      <div class="kpi-label">主问题｜有效行业配对数（正组 vs 对照组）</div>
+      <div class="kpi-val">${rel.pos.industry_paired_valid} vs ${rel.ctrl.industry_paired_valid}</div>
+      <div class="kpi-sub">起点不符 ${rel.start_mismatch}｜指标缺失 ${rel.indicator_missing_total}｜正组 T+1 设备仍跌 ${rel.pos_t1_focus_down_count} 次</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">主指标｜相对行业收益中位数差（正组 − 对照）</div>
+      <div class="kpi-val">${stopped ? '—' : fmtPts(rel.rel_industry_spread)}</div>
+      <div class="kpi-sub">正组 ${stopped ? '—' : fmtPts(rel.pos.rel_industry_median)}｜对照组 ${stopped ? '—' : fmtPts(rel.ctrl.rel_industry_median)}${warnTag(rel.insufficient, rel.insufficient_note)}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">统一事件池与时间边界</div>
+      <div class="kpi-val">${p.selected_events} / ${p.raw_triggers}</div>
+      <div class="kpi-sub">选中 T 锁 T+1..T+6（T+7 重入）｜T+1 确认，T+2→T+7 计收益</div>
+    </div>
+  `;
+}
+
+function renderComparison(key) {
+  const c = DATA.comparisons[key];
+  const cm = COMP_META[key];
+  const stopped = !DATA.baseline.ok;
+  const p = c.pos;
+  const q = c.ctrl;
+
+  let extraNote = '';
+  if (key === 'rel_turn') extraNote = `正组中 T+1 设备自身仍下跌：${c.pos_t1_focus_down_count} 次。`;
+  if (key === 'vol_expand') extraNote = `对照组中量平（等于前 5 日中位数）：${c.vol_flat_count} 次。`;
+  if (key === 'share_expand') extraNote = `对照组中份额持平：${c.share_flat_count} 次。`;
+
+  const allEv = DATA.events;
+  const filtered = allEv.filter(e => {
+    if (detailFilter === 'selected') return e.selected;
+    if (detailFilter === 'occupied') return !e.selected;
+    if (detailFilter === 'pos') return e.selected && e[cm.labelField] === '正组';
+    if (detailFilter === 'ctrl') return e.selected && e[cm.labelField] === '对照组';
+    if (detailFilter === 'counterexample') return e.selected && e.outcome_status === '有效' && e.focus_5d_ret <= 0;
+    return true;
+  });
+
+  const rowsHtml = filtered.map(e => `
+    <tr>
+      <td class="left">${esc(e.day)}</td>
+      <td class="left"><span class="tag">${esc(e.dedup_status)}</span></td>
+      <td class="left">${esc(e.blocked_by_day || '—')}</td>
+      <td class="left"><span class="tag">${esc(e[cm.labelField])}</span></td>
+      <td>${fmtPct(-e.dd_depth)}</td>
+      <td class="${clsVal(e.t_ret_588)}">${fmtPct(e.t_ret_588)}</td>
+      <td class="${clsVal(e.r_t)}">${fmtPts(e.r_t)}</td>
+      <td class="${clsVal(e.t1_ret_588)}">${fmtPct(e.t1_ret_588)}</td>
+      <td class="${clsVal(e.r_t1)}">${fmtPts(e.r_t1)}</td>
+      <td class="${clsVal(e.i_t1)}">${fmtPct(e.i_t1)}</td>
+      <td>${fmtRaw(e.vol_t1, 0)} / ${fmtRaw(e.vol_med5, 0)}</td>
+      <td class="left">${esc(e.entry_day ? `${e.entry_day}→${e.end_day}` : '—')}</td>
+      <td class="left">${esc(e.outcome_status)}</td>
+      <td class="${clsVal(e.focus_5d_ret)}">${fmtPct(e.focus_5d_ret)}</td>
+      <td class="${clsVal(e.industry_5d_ret)}">${fmtPct(e.industry_5d_ret)}</td>
+      <td class="${clsVal(e.rel_industry_5d)}">${fmtPts(e.rel_industry_5d)}</td>
+      <td>${fmtPct(e.focus_5d_mdd)}</td>
+    </tr>
+  `).join('');
+
+  document.getElementById('panel-comp').innerHTML = `
+    <div class="card">
+      <h2>${esc(c.title)}</h2>
+      <p class="note">${esc(cm.desc)}｜起点不符 ${c.start_mismatch}｜起点缺失 ${c.start_missing}｜确认缺失 ${c.confirm_missing}。${esc(extraNote)}${warnTag(c.insufficient, c.insufficient_note)}</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th class="left">分组</th><th>分配</th><th>尾未满</th><th>异常</th><th>设备有效</th><th>行业配对</th><th>上涨/跑赢/双赢</th><th>设备中位</th><th>相对行业中位</th><th>回撤中位/最差</th><th>D / T跌 / T+1涨中位</th><th class="left">年份分布</th>
+          </tr></thead>
+          <tbody>
+            <tr>
+              <td class="left"><strong>正组</strong></td>
+              <td>${p.assigned}</td><td>${p.tail_incomplete}</td><td>${p.invalid_or_jump}</td>
+              <td>${p.focus_valid}</td><td><strong>${p.industry_paired_valid}</strong></td>
+              <td>${p.up_count} / ${p.beat_industry_count} / ${p.up_and_beat_count}</td>
+              <td class="${clsVal(p.focus_median_ret)}">${stopped ? '—' : fmtPct(p.focus_median_ret)}</td>
+              <td class="${clsVal(p.rel_industry_median)}">${stopped ? '—' : fmtPts(p.rel_industry_median)}</td>
+              <td>${fmtPct(p.mdd_median)} / ${fmtPct(p.mdd_worst)}</td>
+              <td>${p.dd_depth_median != null ? fmtPct(-p.dd_depth_median) : '—'} / ${fmtPct(p.t_chg_median)} / ${fmtPct(p.t1_chg_median)}</td>
+              <td class="left">${esc(JSON.stringify(p.by_year))}</td>
+            </tr>
+            <tr>
+              <td class="left"><strong>对照组</strong></td>
+              <td>${q.assigned}</td><td>${q.tail_incomplete}</td><td>${q.invalid_or_jump}</td>
+              <td>${q.focus_valid}</td><td><strong>${q.industry_paired_valid}</strong></td>
+              <td>${q.up_count} / ${q.beat_industry_count} / ${q.up_and_beat_count}</td>
+              <td class="${clsVal(q.focus_median_ret)}">${stopped ? '—' : fmtPct(q.focus_median_ret)}</td>
+              <td class="${clsVal(q.rel_industry_median)}">${stopped ? '—' : fmtPts(q.rel_industry_median)}</td>
+              <td>${fmtPct(q.mdd_median)} / ${fmtPct(q.mdd_worst)}</td>
+              <td>${q.dd_depth_median != null ? fmtPct(-q.dd_depth_median) : '—'} / ${fmtPct(q.t_chg_median)} / ${fmtPct(q.t1_chg_median)}</td>
+              <td class="left">${esc(JSON.stringify(q.by_year))}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note"><strong>相对行业中位数差（正组 − 对照）：</strong>${stopped ? '—（基线未通过已停用）' : fmtPts(c.rel_industry_spread)}｜设备绝对收益中位数差：${stopped ? '—' : fmtPts(c.focus_spread)}</p>
+      <h3>事件明细（共 <span id="detail-count">${filtered.length}</span> 条）</h3>
+      <div class="filter-row">
+        <label for="detail-filter">筛选：</label>
+        <select id="detail-filter" onchange="setDetailFilter(this.value)">
+          <option value="selected" ${detailFilter==='selected'?'selected':''}>入选事件池 (${DATA.pool.selected_events})</option>
+          <option value="pos" ${detailFilter==='pos'?'selected':''}>仅正组</option>
+          <option value="ctrl" ${detailFilter==='ctrl'?'selected':''}>仅对照组</option>
+          <option value="counterexample" ${detailFilter==='counterexample'?'selected':''}>下跌/未涨反例</option>
+          <option value="occupied" ${detailFilter==='occupied'?'selected':''}>被占用日期 (${DATA.pool.occupied_events})</option>
+          <option value="all" ${detailFilter==='all'?'selected':''}>全部原始触发 (${DATA.pool.raw_triggers})</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th class="left">触发日 T</th><th class="left">去重</th><th class="left">占用源</th><th class="left">本项标签</th>
+            <th>20日回撤</th><th>T跌</th><th>R(T)</th><th>T+1跌涨</th><th>R(T+1)</th><th>I(T+1)</th><th>量T+1/中位5</th>
+            <th class="left">结果窗 T+2→T+7</th><th class="left">结果状态</th><th>设备5日</th><th>行业5日</th><th>相对行业</th><th>最大回撤</th>
+          </tr></thead>
+          <tbody id="detail-tbody">${rowsHtml || '<tr><td colspan="17" class="left muted">暂无匹配记录</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function setDetailFilter(v) {
+  detailFilter = v;
+  renderComparison(activeTab);
+}
+
+function renderComparability() {
+  const stopped = !DATA.baseline.ok;
+  const rows = ['rel_turn', 'ind_stabilize', 'vol_expand'].map(k => {
+    const cb = DATA.comparability_vs_share[k];
+    const ic = cb.indicator_on_common;
+    const sc = cb.share_on_common;
+    return `
+      <tr>
+        <td class="left">${esc(DATA.comparisons[k].title)}</td>
+        <td><strong>${cb.common_count}</strong></td>
+        <td>${cb.loss_count}</td>
+        <td>${ic.pos_n} / ${ic.ctrl_n}</td>
+        <td class="${clsVal(ic.rel_spread)}">${stopped ? '—' : fmtPts(ic.rel_spread)}${warnTag(ic.insufficient, ic.insufficient_note)}</td>
+        <td>${sc.pos_n} / ${sc.ctrl_n}</td>
+        <td class="${clsVal(sc.rel_spread)}">${stopped ? '—' : fmtPts(sc.rel_spread)}${warnTag(sc.insufficient, sc.insufficient_note)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  document.getElementById('panel-comparability').innerHTML = `
+    <div class="card">
+      <h2>与扩份参照的共同日期可比性检查</h2>
+      <p class="note">仅保留双方标签及行业 5 日结果均有效的共同日期重算。组别构成仍可能不同，不得直接以差值大小排名或声称额外预测力。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th class="left">对比指标</th><th>共同日期数</th><th>损失数</th><th>该指标(正/对照)</th><th>该指标相对差</th><th>同批扩份(正/对照)</th><th>同批扩份相对差</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderSensitivity() {
+  const ov = DATA.main_overlap_sensitivity;
+  const ys = DATA.main_year_splits;
+  const stopped = !DATA.baseline.ok;
+
+  const yearRows = Object.keys(ys).sort().map(y => {
+    const s = ys[y];
+    return `
+      <tr>
+        <td class="left">${esc(y)} 年${s.note ? ` <span class="muted">(${esc(s.note)})</span>` : ''}</td>
+        <td>${s.pos.industry_paired_valid} / ${s.ctrl.industry_paired_valid}</td>
+        <td class="${clsVal(s.pos.rel_industry_median)}">${stopped ? '—' : fmtPts(s.pos.rel_industry_median)}</td>
+        <td class="${clsVal(s.ctrl.rel_industry_median)}">${stopped ? '—' : fmtPts(s.ctrl.rel_industry_median)}</td>
+        <td class="${clsVal(s.rel_industry_spread)}">${stopped ? '—' : fmtPts(s.rel_industry_spread)}${warnTag(s.insufficient, s.insufficient_note)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  document.getElementById('panel-sensitivity').innerHTML = `
+    <div class="card">
+      <h2>主问题允许重叠敏感性对照（相关样本）</h2>
+      <p class="note">使用全部 ${ov.pool_size} 次原始触发日重新计算（不去重），样本间存在收益窗重叠，仅作敏感性对照。${warnTag(ov.insufficient, ov.insufficient_note)}</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="left">组别</th><th>分配</th><th>行业配对</th><th>上涨/跑赢</th><th>设备中位</th><th>相对行业中位</th></tr></thead>
+          <tbody>
+            <tr><td class="left">正组 (相关样本)</td><td>${ov.pos.assigned}</td><td>${ov.pos.industry_paired_valid}</td><td>${ov.pos.up_count} / ${ov.pos.beat_industry_count}</td><td>${stopped ? '—' : fmtPct(ov.pos.focus_median_ret)}</td><td class="${clsVal(ov.pos.rel_industry_median)}">${stopped ? '—' : fmtPts(ov.pos.rel_industry_median)}</td></tr>
+            <tr><td class="left">对照组 (相关样本)</td><td>${ov.ctrl.assigned}</td><td>${ov.ctrl.industry_paired_valid}</td><td>${ov.ctrl.up_count} / ${ov.ctrl.beat_industry_count}</td><td>${stopped ? '—' : fmtPct(ov.ctrl.focus_median_ret)}</td><td class="${clsVal(ov.ctrl.rel_industry_median)}">${stopped ? '—' : fmtPts(ov.ctrl.rel_industry_median)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">允许重叠相对行业中位数差：<strong>${stopped ? '—' : fmtPts(ov.rel_industry_spread)}</strong></p>
+
+      <h3>主视图按触发年份切片（不重新选样）</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="left">年份</th><th>行业配对(正/对照)</th><th>正组相对行业</th><th>对照相对行业</th><th>差值(正−对照)</th></tr></thead>
+          <tbody>${yearRows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderBaseline() {
+  const b = DATA.baseline;
+  document.getElementById('panel-baseline').innerHTML = `
+    <div class="card">
+      <h2>第三轮冻结基线核查</h2>
+      <p class="note">核查状态：<strong>${esc(b.status)}</strong>（ok=${b.ok}）</p>
+      <pre style="white-space:pre-wrap;font-size:12px;background:#f8fafc;padding:10px;border-radius:6px;overflow-x:auto">${esc(JSON.stringify({actual: b.actual, diffs: b.diffs}, null, 2))}</pre>
+    </div>
+  `;
+}
+
+function showTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll('#main-tabs .tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  if (COMP_META[tab]) {
+    document.getElementById('panel-comp').classList.add('active');
+    renderComparison(tab);
+  } else {
+    document.getElementById(`panel-${tab}`).classList.add('active');
+  }
+}
+
+document.querySelectorAll('#main-tabs .tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => showTab(btn.dataset.tab));
+});
+
+renderHeader();
+renderComparability();
+renderSensitivity();
+renderBaseline();
+showTab('rel_turn');
+</script>
+</body>
+</html>
