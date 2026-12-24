@@ -5,11 +5,13 @@ from .core import Settings, local_now
 
 LOG = logging.getLogger(__name__)
 ONE_DAY = timedelta(days=1)
-# 上交所和深交所公布的年度安排。周末由 is_open 处理。
+# 上交所和深交所公布的年度安排（含国办发明电〔2026〕10号及沪深交易所2027年休市公告）。周末由 is_open 处理。
 OFFICIAL = {
     2025: ("01-01", "01-28/02-04", "04-04/04-06", "05-01/05-05", "05-31/06-02", "10-01/10-08"),
     2026: ("01-01/01-03", "02-15/02-23", "04-04/04-06", "05-01/05-05", "06-19/06-21",
            "09-25/09-27", "10-01/10-07"),
+    2027: ("01-01/01-03", "02-05/02-13", "04-03/04-05", "05-01/05-05", "06-09",
+           "09-15", "10-01/10-07"),
 }
 
 
@@ -66,6 +68,17 @@ class TradingCalendar:
             return
         self.remote_days = new_days
         self.remote_start, self.remote_end = min(new_days), max(new_days)
+        for year, closed_set in self.official.items():
+            yr_start, yr_end = max(date(year, 1, 1), self.remote_start), min(date(year, 12, 31), self.remote_end)
+            if yr_start <= yr_end:
+                diffs = [
+                    cur
+                    for offset in range((yr_end - yr_start).days + 1)
+                    if (cur := yr_start + ONE_DAY * offset).weekday() < 5
+                    and ((cur not in closed_set) != (cur in new_days))
+                ]
+                if diffs:
+                    LOG.warning("新浪交易日历与本地 %d 年官方休市表存在 %d 天不一致（如 %s），保留本地官方表", year, len(diffs), diffs[0])
         with self.db:
             self.db.execute("DELETE FROM trade_days")
             self.db.executemany("INSERT INTO trade_days VALUES (?)", ((day.isoformat(),) for day in new_days))

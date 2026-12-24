@@ -35,9 +35,26 @@ class MonitorTests(unittest.TestCase):
             self.assertFalse(calendar.is_open(date(2026, 10, 7)))
             self.assertTrue(calendar.is_open(date(2026, 10, 8)))
             self.assertEqual(calendar.previous(date(2026, 10, 8), 1), [date(2026, 9, 30)])
+            # 2027 official SSE/SZSE holidays (Section 4.1 checklist):
+            # Open: 2027-01-04; Closed: 01-01, 02-05, 02-14(Sun), 05-08(Sat), 06-09, 09-15, 09-26(Sun), 10-01, 10-09(Sat)
+            self.assertTrue(calendar.is_open(date(2027, 1, 4)))
+            self.assertEqual(calendar.previous(date(2027, 1, 4), 1), [date(2026, 12, 31)])
+            for closed_d in (
+                date(2027, 1, 1), date(2027, 2, 5), date(2027, 2, 14), date(2027, 5, 8),
+                date(2027, 6, 9), date(2027, 9, 15), date(2027, 9, 26), date(2027, 10, 1),
+                date(2027, 10, 7), date(2027, 10, 9),
+            ):
+                self.assertFalse(calendar.is_open(closed_d), f"{closed_d} 应为休市")
+            for open_d in (date(2027, 2, 15), date(2027, 6, 10), date(2027, 9, 16), date(2027, 10, 8)):
+                self.assertTrue(calendar.is_open(open_d), f"{open_d} 应为开市")
+            # Single-day entries in OFFICIAL[2027] must not be redundant weekends
+            from etf_monitor.calendar import OFFICIAL
+            for entry in OFFICIAL[2027]:
+                if "/" not in entry:
+                    self.assertLess(date.fromisoformat(f"2027-{entry}").weekday(), 5)
             with patch.object(calendar, "refresh"):
                 with self.assertRaises(CalendarUnavailable):
-                    calendar.is_open(date(2027, 1, 4))
+                    calendar.is_open(date(2028, 1, 4))
         self.assertEqual(list(WINDOWS), ["09:00", "11:00", "13:00", "14:30", "15:00"])
         self.assertEqual([len(bar_ends(DAY, slot)) for slot in WINDOWS], [0, 18, 6, 18, 6])
         self.assertEqual(len(session_ends(DAY)), 48)

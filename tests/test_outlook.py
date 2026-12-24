@@ -114,4 +114,6 @@ class BriefTests(unittest.TestCase):
 
     def test_holiday_and_uncovered_year(self):
         self.assertEqual(outlook.following(self.db,self.settings,date(2026,9,30)),date(2026,10,8))
-        self.assertIsNone(outlook.following(self.db,self.settings,date(2026,12,31)))
+        self.assertEqual(outlook.following(self.db,self.settings,date(2026,12,31)),date(2027,1,4))
+        self.assertEqual(outlook.following(self.db,self.settings,date(2027,2,4)),date(2027,2,15))
+        self.assertIsNone(outlook.following(self.db,self.settings,date(2027,12,31)))
