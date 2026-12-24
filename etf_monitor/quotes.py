@@ -18,6 +18,10 @@ LOG = logging.getLogger(__name__)
 
 PRICE_SCALE = 10000
 CODE_PATTERN = re.compile(r"^[0-9]{6}$")
+TENCENT_IDX_TOTAL_SHARES = 72
+TENCENT_IDX_PREMIUM_PCT = 77
+TENCENT_IDX_IOPV = 78
+TENCENT_IDX_PREV_NAV = 81
 
 # 已知场外联接基金 -> 对应场内 ETF 提示（须由用户确认，不自动替换）
 FEEDER_HINTS: dict[str, dict[str, str]] = {
@@ -73,7 +77,16 @@ class QuoteSnapshot:
     sample_time: datetime    # Beijing naive datetime
     status: str              # "trading" | "suspended" | "closed" | "unknown"
     source: str
-    volume: float = 0.0
+    volume: float = 0.0                  # normalized to shares (股/份)
+    open_price: int = 0                  # fixed-point int (yuan * PRICE_SCALE)
+    high_price: int = 0                  # fixed-point int (yuan * PRICE_SCALE)
+    low_price: int = 0                   # fixed-point int (yuan * PRICE_SCALE)
+    amount: float = 0.0                  # turnover in RMB yuan
+    bid1_price: int = 0                  # fixed-point int (yuan * PRICE_SCALE)
+    ask1_price: int = 0                  # fixed-point int (yuan * PRICE_SCALE)
+    iopv: int = 0                        # ETF real-time IOPV (yuan * PRICE_SCALE, 4 decimals)
+    premium_bps: int | None = None       # ETF (last / iopv - 1) in basis points
+    total_shares: int | None = None      # ETF exchange-published total shares
 
     def __post_init__(self) -> None:
         if self.quote_time.tzinfo is not None:
@@ -244,13 +257,54 @@ class _BackoffState:
             self.retry_at = 0.0
 
 
+def _build_pooled_session() -> requests.Session:
+    sess = requests.Session()
+    adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=8)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    return sess
+
+
 class TencentQuoteProvider:
     name = "tencent"
     url = "https://qt.gtimg.cn/q="
 
-    def __init__(self, timeout: tuple[float, float] = (3.0, 6.0)):
+    def __init__(self, timeout: tuple[float, float] = (3.0, 6.0), *, session: requests.Session | None = None):
         self.timeout = timeout
         self.backoff = _BackoffState()
+        self._owns_session = session is None
+        self._session = session if session is not None else _build_pooled_session()
+        self._sess_lock = Lock()
+
+    def close(self) -> None:
+        if self._owns_session:
+            with self._sess_lock:
+                self._session.close()
+
+    def __enter__(self) -> TencentQuoteProvider:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def _get_with_stale_reconnect(self, url: str) -> requests.Response:
+        # Single-threaded polling contract; lock guards session swap on idle socket reset.
+        try:
+            with self._sess_lock:
+                sess = self._session
+            return sess.get(url, timeout=self.timeout, allow_redirects=False)
+        except requests.Timeout:
+            # S5: Do not double-wait on real ConnectTimeout/ReadTimeout before entering backoff.
+            raise
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+            if not self._owns_session:
+                raise
+            # After 90-minute lunch break, peer may reset idle keep-alive socket; swap once before backoff.
+            with self._sess_lock:
+                self._session.close()
+                self._session = _build_pooled_session()
+                sess = self._session
+            return sess.get(url, timeout=self.timeout, allow_redirects=False)
 
     def fetch_snapshots(self, codes: Iterable[str], *, now: datetime | None = None) -> dict[str, QuoteSnapshot]:
         metas = [classify_security(code) for code in dict.fromkeys(codes)]
@@ -259,7 +313,7 @@ class TencentQuoteProvider:
         self.backoff.check("腾讯实时行情")
         symbols = ",".join(meta.symbol for meta in metas)
         try:
-            response = requests.get(self.url + symbols, timeout=self.timeout, allow_redirects=False)
+            response = self._get_with_stale_reconnect(self.url + symbols)
             response.raise_for_status()
             text = response.content.decode("gbk", errors="replace")
         except requests.RequestException as exc:
@@ -297,10 +351,41 @@ def parse_tencent_payload(
         last_price = price_from_quote(parts[3], allow_zero=True)
         prev_close = price_from_quote(parts[4], allow_zero=True)
         open_price = price_from_quote(parts[5], allow_zero=True)
+        high_price = price_from_quote(parts[33], allow_zero=True) if len(parts) > 33 else 0
+        low_price = price_from_quote(parts[34], allow_zero=True) if len(parts) > 34 else 0
+        bid1_price = price_from_quote(parts[9], allow_zero=True) if len(parts) > 9 else 0
+        ask1_price = price_from_quote(parts[19], allow_zero=True) if len(parts) > 19 else 0
         try:
-            volume = float(parts[6] or 0.0)
+            # Tencent reports volume in lots (100 shares); normalize to shares to match Sina.
+            volume = float(parts[6] or 0.0) * 100.0
         except ValueError:
             volume = 0.0
+        amount = 0.0
+        if len(parts) > 35 and "/" in parts[35]:
+            sub = parts[35].split("/")
+            if len(sub) >= 3:
+                try:
+                    amount = float(sub[2] or 0.0)
+                except ValueError:
+                    amount = 0.0
+        if amount <= 0.0 and len(parts) > 37:
+            try:
+                amount = float(parts[37] or 0.0) * 10000.0
+            except ValueError:
+                amount = 0.0
+        iopv = 0
+        premium_bps: int | None = None
+        total_shares: int | None = None
+        if meta.kind == "etf" and len(parts) > TENCENT_IDX_IOPV:
+            raw_sh = parts[TENCENT_IDX_TOTAL_SHARES].strip()
+            if raw_sh.isdigit() and int(raw_sh) > 0:
+                total_shares = int(raw_sh)
+            cand_iopv = price_from_quote(parts[TENCENT_IDX_IOPV], allow_zero=True)
+            ref_p = last_price if last_price > 0 else prev_close
+            if cand_iopv > 0 and (ref_p <= 0 or (ref_p // 2) <= cand_iopv <= (ref_p * 3 // 2)):
+                iopv = cand_iopv
+                if last_price > 0:
+                    premium_bps = int(round((last_price / iopv - 1.0) * 10000))
         ts_raw = parts[30].strip()
         try:
             quote_time = datetime.strptime(ts_raw, "%Y%m%d%H%M%S")
@@ -328,6 +413,15 @@ def parse_tencent_payload(
             status=status,
             source=source,
             volume=volume,
+            open_price=open_price,
+            high_price=high_price,
+            low_price=low_price,
+            amount=amount,
+            bid1_price=bid1_price,
+            ask1_price=ask1_price,
+            iopv=iopv,
+            premium_bps=premium_bps,
+            total_shares=total_shares,
         )
     return result
 
@@ -336,9 +430,40 @@ class SinaQuoteProvider:
     name = "sina"
     url = "https://hq.sinajs.cn/list="
 
-    def __init__(self, timeout: tuple[float, float] = (3.0, 6.0)):
+    def __init__(self, timeout: tuple[float, float] = (3.0, 6.0), *, session: requests.Session | None = None):
         self.timeout = timeout
         self.backoff = _BackoffState()
+        self._owns_session = session is None
+        self._session = session if session is not None else _build_pooled_session()
+        self._sess_lock = Lock()
+
+    def close(self) -> None:
+        if self._owns_session:
+            with self._sess_lock:
+                self._session.close()
+
+    def __enter__(self) -> SinaQuoteProvider:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def _get_with_stale_reconnect(self, url: str) -> requests.Response:
+        headers = {"Referer": "https://finance.sina.com.cn"}
+        try:
+            with self._sess_lock:
+                sess = self._session
+            return sess.get(url, headers=headers, timeout=self.timeout, allow_redirects=False)
+        except requests.Timeout:
+            raise
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+            if not self._owns_session:
+                raise
+            with self._sess_lock:
+                self._session.close()
+                self._session = _build_pooled_session()
+                sess = self._session
+            return sess.get(url, headers=headers, timeout=self.timeout, allow_redirects=False)
 
     def fetch_snapshots(self, codes: Iterable[str], *, now: datetime | None = None) -> dict[str, QuoteSnapshot]:
         metas = [classify_security(code) for code in dict.fromkeys(codes)]
@@ -347,12 +472,7 @@ class SinaQuoteProvider:
         self.backoff.check("新浪实时行情")
         symbols = ",".join(meta.symbol for meta in metas)
         try:
-            response = requests.get(
-                self.url + symbols,
-                headers={"Referer": "https://finance.sina.com.cn"},
-                timeout=self.timeout,
-                allow_redirects=False,
-            )
+            response = self._get_with_stale_reconnect(self.url + symbols)
             response.raise_for_status()
             text = response.content.decode("gbk", errors="replace")
         except requests.RequestException as exc:
@@ -389,10 +509,18 @@ def parse_sina_payload(
         open_price = price_from_quote(parts[1], allow_zero=True)
         prev_close = price_from_quote(parts[2], allow_zero=True)
         last_price = price_from_quote(parts[3], allow_zero=True)
+        high_price = price_from_quote(parts[4], allow_zero=True)
+        low_price = price_from_quote(parts[5], allow_zero=True)
+        bid1_price = price_from_quote(parts[6], allow_zero=True)
+        ask1_price = price_from_quote(parts[7], allow_zero=True)
         try:
             volume = float(parts[8] or 0.0)
         except ValueError:
             volume = 0.0
+        try:
+            amount = float(parts[9] or 0.0)
+        except ValueError:
+            amount = 0.0
         try:
             quote_time = datetime.fromisoformat(f"{parts[30].strip()} {parts[31].strip()}")
         except ValueError:
@@ -419,6 +547,12 @@ def parse_sina_payload(
             status=status,
             source=source,
             volume=volume,
+            open_price=open_price,
+            high_price=high_price,
+            low_price=low_price,
+            amount=amount,
+            bid1_price=bid1_price,
+            ask1_price=ask1_price,
         )
     return result
 
@@ -428,6 +562,12 @@ class FallbackQuoteProvider:
         self.primary = primary
         self.fallback = fallback
         self.name = f"{primary.name}+{fallback.name}"
+
+    def close(self) -> None:
+        for p in (self.primary, self.fallback):
+            close_fn = getattr(p, "close", None)
+            if callable(close_fn):
+                close_fn()
 
     def fetch_snapshots(self, codes: Iterable[str], *, now: datetime | None = None) -> dict[str, QuoteSnapshot]:
         code_list = list(dict.fromkeys(codes))

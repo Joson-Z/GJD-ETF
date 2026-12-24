@@ -16,8 +16,13 @@ from typing import Iterable, Protocol
 import requests
 
 from .core import SHANGHAI, Settings, at, bar_ends, local_now, session_ends
+from .quotes import classify_security
 
 LOG = logging.getLogger(__name__)
+
+
+def _exchange_prefix(code: str) -> str:
+    return classify_security(code).market
 
 
 @dataclass(frozen=True)
@@ -28,13 +33,22 @@ class Bar:
     close: float
     volume: float
     amount: float
+    high: float | None = None
+    low: float | None = None
 
     def __post_init__(self):
         if self.ended.tzinfo is not None:
             object.__setattr__(self, "ended", self.ended.astimezone(SHANGHAI).replace(tzinfo=None))
-        if (not all(math.isfinite(value) for value in (self.open, self.close, self.volume, self.amount))
-                or min(self.open, self.close) <= 0 or min(self.volume, self.amount) < 0):
-            raise ValueError("无效的 ETF 价格、成交量或成交额")
+        hi = max(self.open, self.close) if self.high is None else self.high
+        lo = min(self.open, self.close) if self.low is None else self.low
+        object.__setattr__(self, "high", hi)
+        object.__setattr__(self, "low", lo)
+        if (not all(math.isfinite(value) for value in (self.open, self.close, hi, lo, self.volume, self.amount))
+                or min(self.open, self.close, hi, lo) <= 0
+                or min(self.volume, self.amount) < 0
+                or hi < max(self.open, self.close)
+                or lo > min(self.open, self.close)):
+            raise ValueError("无效的证券价格、高低点、成交量或成交额")
 
 
 class MarketProvider(Protocol):
@@ -48,14 +62,35 @@ class MarketCoolingDown(RuntimeError):
 class Sina:
     url = "https://quotes.sina.cn/cn/api/openapi.php/CN_MarketDataService.getKLineData"
 
+    def __init__(self, *, session: requests.Session | None = None):
+        self._owns_session = session is None
+        if session is not None:
+            self._session = session
+        else:
+            sess = requests.Session()
+            adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=12)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            self._session = sess
+
+    def close(self) -> None:
+        if self._owns_session:
+            self._session.close()
+
+    def __enter__(self) -> Sina:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
     def fetch(self, code: str, start: datetime, end: datetime) -> Iterable[Bar]:
-        exchange = {"1": "sz", "5": "sh"}[code[0]]
+        exchange = _exchange_prefix(code)
         # The endpoint returns the latest N bars, regardless of the requested end date.
         length = 64 if start.date() == local_now().date() else 1023
         params = {"symbol": exchange + code, "scale": 5, "ma": "no", "datalen": length}
         for attempt in range(2):
             try:
-                response = requests.get(self.url, params=params, timeout=(5, 12))
+                response = self._session.get(self.url, params=params, timeout=(5, 12))
                 response.raise_for_status()
                 break
             except requests.Timeout:
@@ -67,8 +102,17 @@ class Sina:
         for row in result["data"]:
             ended = datetime.fromisoformat(row["day"])
             if start <= ended <= end and session_bar(ended):
-                yield Bar(code, ended, float(row["open"]), float(row["close"]),
-                          float(row["volume"]) / 100, float(row["amount"]))
+                o_val = float(row["open"])
+                c_val = float(row["close"])
+                h_raw = float(row["high"]) if row.get("high") is not None else max(o_val, c_val)
+                l_raw = float(row["low"]) if row.get("low") is not None else min(o_val, c_val)
+                h_val = max(h_raw, o_val, c_val)
+                l_val = min(l_raw, o_val, c_val)
+                if h_raw < max(o_val, c_val) or l_raw > min(o_val, c_val):
+                    LOG.warning("%s %s K线高低点与开收盘冲突，已按开收盘夹紧", code, ended)
+                yield Bar(code, ended, o_val, c_val,
+                          float(row["volume"]) / 100, float(row["amount"]),
+                          high=h_val, low=l_val)
 
 
 class Akshare:
@@ -106,11 +150,16 @@ class Akshare:
                 self.cooldown = 0
         if frame.empty:
             return
-        columns = ["时间", "开盘", "收盘", "成交量", "成交额"]
-        for ended, opening, closing, volume, amount in frame[columns].itertuples(index=False, name=None):
+        has_hl = "最高" in frame.columns and "最低" in frame.columns
+        columns = ["时间", "开盘", "收盘", "成交量", "成交额", *(["最高", "最低"] if has_hl else [])]
+        for row_vals in frame[columns].itertuples(index=False, name=None):
+            ended, opening, closing, volume, amount = row_vals[:5]
             try:
-                yield Bar(code, datetime.fromisoformat(str(ended)), float(opening), float(closing),
-                          float(volume), float(amount))
+                o_val, c_val = float(opening), float(closing)
+                h_val = float(row_vals[5]) if has_hl else max(o_val, c_val)
+                l_val = float(row_vals[6]) if has_hl else min(o_val, c_val)
+                yield Bar(code, datetime.fromisoformat(str(ended)), o_val, c_val,
+                          float(volume), float(amount), high=h_val, low=l_val)
             except (TypeError, ValueError) as exc:
                 LOG.warning("%s %s 行情行无效 (%s)", code, ended, type(exc).__name__)
 
@@ -126,7 +175,7 @@ class Tushare:
             raise ValueError("Tushare 行情源需要设置 TUSHARE_TOKEN")
 
     def fetch(self, code: str, start: datetime, end: datetime) -> Iterable[Bar]:
-        market = {"1": "SZ", "5": "SH"}[code[0]]
+        market = _exchange_prefix(code).upper()
         ticker = f"{code}.{market}"
         today = local_now().date()
         if end.date() == today:

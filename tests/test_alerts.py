@@ -119,19 +119,31 @@ class QuoteParsingAndValidationTests(unittest.TestCase):
 
     def test_tencent_and_sina_parsers(self):
         now = datetime(2026, 12, 22, 14, 46, 12)
-        t_fields = ["1"] * 45
+        t_fields = ["1"] * 82
         t_fields[1] = "科创半导体ETF华夏"
         t_fields[2] = "588170"
         t_fields[3] = "0.749"
         t_fields[4] = "0.760"
         t_fields[5] = "0.758"
         t_fields[6] = "12345"
+        t_fields[9] = "0.748"
+        t_fields[19] = "0.749"
         t_fields[30] = "20261222144610"
+        t_fields[33] = "0.761"
+        t_fields[34] = "0.745"
+        t_fields[35] = "0.749/12345/924640"
         t_fields[40] = ""
+        t_fields[72] = "93879447000"
+        t_fields[78] = "0.7485"
         t_payload = f'v_sh588170="{"~".join(t_fields)}";'
         res_t = quotes.parse_tencent_payload(t_payload, [quotes.classify_security("588170")], now)
         self.assertIn("588170", res_t)
         self.assertEqual(res_t["588170"].last_price, 7490)
+        self.assertEqual(res_t["588170"].high_price, 7610)
+        self.assertEqual(res_t["588170"].low_price, 7450)
+        self.assertEqual(res_t["588170"].volume, 1234500.0)
+        self.assertEqual(res_t["588170"].iopv, 7485)
+        self.assertEqual(res_t["588170"].total_shares, 93879447000)
         self.assertEqual(res_t["588170"].quote_time, datetime(2026, 12, 22, 14, 46, 10))
 
         s_fields = ["0"] * 33
@@ -515,10 +527,55 @@ class AlertEngineAcceptanceTests(unittest.TestCase):
             t_clock[0] = t_clock[0] + timedelta(seconds=5)
             return FakeResp()
 
-        with patch("etf_monitor.quotes.requests.get", side_effect=slow_get), \
-             patch("etf_monitor.quotes.local_now", side_effect=lambda: t_clock[0]):
-            snaps = quotes.TencentQuoteProvider().fetch_snapshots(["588170"])
+        class FakeSession:
+            def __init__(self, fn):
+                self._fn = fn
+                self.closed = False
+            def get(self, *args, **kwargs):
+                return self._fn(*args, **kwargs)
+            def close(self):
+                self.closed = True
+
+        with patch("etf_monitor.quotes.local_now", side_effect=lambda: t_clock[0]):
+            prov = quotes.TencentQuoteProvider(session=FakeSession(slow_get))
+            snaps = prov.fetch_snapshots(["588170"])
             self.assertEqual(snaps["588170"].sample_time, datetime(2026, 12, 22, 10, 0, 34))
+
+        # S5: Verify idle keep-alive ConnectionError reconnects once immediately before backoff
+        attempts = [0]
+        class FlakyOwnedSession:
+            def __init__(self):
+                self.closed = False
+            def get(self, *args, **kwargs):
+                attempts[0] += 1
+                if attempts[0] == 1:
+                    raise quotes.requests.ConnectionError("idle lunch socket reset")
+                return FakeResp()
+            def close(self):
+                self.closed = True
+
+        with patch("etf_monitor.quotes._build_pooled_session", side_effect=FlakyOwnedSession):
+            with quotes.TencentQuoteProvider() as prov_reconnect:
+                snaps2 = prov_reconnect.fetch_snapshots(["588170"], now=datetime(2026, 12, 22, 13, 0, 5))
+                self.assertEqual(attempts[0], 2)
+                self.assertEqual(snaps2["588170"].last_price, 7490)
+                self.assertEqual(prov_reconnect.backoff.cooldown, 0)
+
+        # S5 follow-up: ConnectTimeout MUST NOT trigger reconnect double-wait
+        timeout_attempts = [0]
+        class TimeoutOwnedSession:
+            def get(self, *args, **kwargs):
+                timeout_attempts[0] += 1
+                raise quotes.requests.ConnectTimeout("network down")
+            def close(self):
+                pass
+
+        with patch("etf_monitor.quotes._build_pooled_session", side_effect=TimeoutOwnedSession):
+            with quotes.TencentQuoteProvider() as prov_timeout:
+                with self.assertRaises(quotes.QuoteError):
+                    prov_timeout.fetch_snapshots(["588170"])
+                self.assertEqual(timeout_attempts[0], 1)
+                self.assertGreater(prov_timeout.backoff.cooldown, 0)
 
     def test_p1_1_record_to_push_isolation_and_no_auto_backfill(self):
         clock = [datetime(2026, 12, 22, 10, 0, 5)]

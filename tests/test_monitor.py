@@ -55,6 +55,11 @@ class MonitorTests(unittest.TestCase):
             with patch.object(calendar, "refresh"):
                 with self.assertRaises(CalendarUnavailable):
                     calendar.is_open(date(2028, 1, 4))
+        # S6 & S7: Bar high/low consistency check and market._exchange_prefix strict classification
+        with self.assertRaises(ValueError):
+            market.Bar("588170", NOW, 1.00, 1.02, 10.0, 100.0, high=1.01, low=1.00)
+        with self.assertRaises(ValueError):
+            market._exchange_prefix("012345")
         self.assertEqual(list(WINDOWS), ["09:00", "11:00", "13:00", "14:30", "15:00"])
         self.assertEqual([len(bar_ends(DAY, slot)) for slot in WINDOWS], [0, 18, 6, 18, 6])
         self.assertEqual(len(session_ends(DAY)), 48)
@@ -301,9 +306,11 @@ class MonitorTests(unittest.TestCase):
         rows = [row, dict(row, day="2026-11-27 15:05:00"), dict(row, day="2026-11-27 11:35:00")]
         response = Mock()
         response.json.return_value = {"result": {"status": {"code": 0}, "data": rows}}
-        with patch.object(market.requests, "get", return_value=response) as get:
-            bars = list(market.make_provider("sina").fetch("159919", at(DAY, "09:30"), at(DAY, "15:00")))
-        self.assertEqual(get.call_args.kwargs["params"]["symbol"], "sz159919")
+        session = Mock()
+        session.get.return_value = response
+        with market.Sina(session=session) as provider:
+            bars = list(provider.fetch("159919", at(DAY, "09:30"), at(DAY, "15:00")))
+        self.assertEqual(session.get.call_args.kwargs["params"]["symbol"], "sz159919")
         self.assertEqual(bars, [market.Bar("159919", at(DAY, "15:00"), 4, 4.1, 120, 48723.45)])
 
     def test_akshare_rate_limit_pauses_requests_for_all_codes(self):
