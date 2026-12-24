@@ -50,6 +50,25 @@ docker compose run --rm monitor delivery-status --refresh
 docker compose run --rm monitor retry-wechat --date 2026-11-27 --slot 15:00
 ~~~
 
+### 场外基金仓位复核
+
+独立入口 `python -m etf_monitor.fund_review` 只预览两只基金最近同日已公布的单位净值，不写入投递库。来源为天天基金历史净值，和项目官网净值表分开。按最近 11 条记录分别计算当天及前一天的状态，均线和高点包含各自当日。净值缺失、日期错位、区间分红折算或涨幅不匹配时停止判断。无需读取个人持仓。
+
+| 新状态（按顺序判断） | 条件 |
+|---|---|
+| 减仓复核 | 连续两天低于各自 5 日均线，且距最近 10 日高点跌至少 10%。仅在风险超预算时考虑减仓。 |
+| 暂停加仓 | 跌破此前 5 个净值日低点，或减仓复核时赎回状态待核。 |
+| 加仓复核 | 连续三天高于各自 5 日均线，5 日均线上行，净值高于 10 日均线且偏离不超过 3%，开放申购，另一只未触发减仓复核或暂停加仓。 |
+| 观察 | 其余情形静默。 |
+
+这是未验证收益的复核规则。公布净值只作次日参考，不能按该价格成交。系统看不到全账户实际亏损、个人可用资金或真实交易，不自动执行。切勿把预览当成实收。
+
+经用户同意后，在云端 monitor 容器环境运行独立脚本，参数 `--send-from YYYY-MM-DD` 指定首个可发净值日。要求 `MONITOR_MODE=push`、`PUSH_CHANNEL=qq`、`ALERT_PUSH_MODE=push` 且已绑定。北京时间当晚 20:15、21:15、22:15、23:15 检查，次日 08:15 再查昨晚缺报。只接受对应日期的数据，未到齐返回 waiting，过期不回补。周末和假期无新净值不发。
+
+同一净值日两只合并最多一条，只发相对上一净值日新出现的非观察状态。状态库在 MONITOR_DB 同目录的 `fund-review.sqlite`，按净值日先占位后投递。quiet 是无新提示，duplicate 是已处理，accepted 是平台受理，rejected、unknown 或遗留 sending 须人工核实，不自动重发。用 `python -m unittest discover -s tests -p test_fund_review.py` 离线验证。
+
+云端专用脚本目录为 `~/.local/share/guanchao-fund-review`，使用现有 monitor 容器的依赖及 QQ 绑定。更新时需单独核对脚本与仓库版本。查看 `last-status` 了解最近一次运行结果。停用时只移除部署用户 crontab 中含 `guanchao-fund-review/run.sh` 的专用行，保留去重库、原简报和行情预警。
+
 ### QQ 单聊
 
 在 `.env` 设 `PUSH_CHANNEL=qq`，填写 QQ 开放平台的 `QQ_APP_ID` 和 `QQ_APP_SECRET`。在 QQ 打开或扫码添加自己的机器人，允许它主动发送。配对时生成一次性绑定码，等监听命令显示已连接，再把码单独发给该机器人的 QQ 单聊。完成后运行主动发送测试。[QQ 单聊消息文档](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
