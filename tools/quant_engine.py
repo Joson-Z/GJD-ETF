@@ -46,7 +46,7 @@ from etf_monitor.core import local_now
 from etf_monitor.fund_review import classify as classify_fund_nav
 from etf_monitor.quotes import (
     PRICE_SCALE,
-     QuoteSnapshot,
+    QuoteSnapshot,
     SecurityMeta,
     classify_security,
     parse_sina_payload,
@@ -155,8 +155,8 @@ BROAD_BASE_GROUPS: dict[str, tuple[str, ...]] = {
 
 def full_protocol_bundle() -> dict[str, object]:
     """Complete frozen protocol bundle covering source files + all strategy & execution constants (N4)."""
-    quant_bytes = Path(__file__).read_bytes()
-    splits_bytes = (ROOT / "tools/splits.py").read_bytes()
+    quant_bytes = Path(__file__).read_bytes().replace(b"\r\n", b"\n")
+    splits_bytes = (ROOT / "tools/splits.py").read_bytes().replace(b"\r\n", b"\n")
     src_sha = hashlib.sha256(quant_bytes + b"\n---SPLITS---\n" + splits_bytes).hexdigest()
     params = {
         "constants": FROZEN_STRATEGY_CONSTANTS,
@@ -176,10 +176,10 @@ def freeze_protocol_to_research_db(
     db_path: Path | None = None,
     *,
     naive_id: str = "Q003_NAIVE_MA40_CAP",
-    naive_version: int = 1,
+    naive_version: int = 2,
     rule_id: str = "Q001_TREND_CAP_SHIELD",
     shadow_id: str = "Q002_TREND_CAP_HUNTER_SHADOW",
-    version: int = 2,
+    version: int = 3,
 ) -> dict[str, object]:
     """Persist frozen strategy source SHA-256 + full parameter JSON into `research.sqlite` `rules` table (N4 / 12.3)."""
     target = db_path or (ROOT / "data/research.sqlite")
@@ -2279,8 +2279,9 @@ def render_markdown_report(
             )
         rb = random_baselines.get(code)
         if rb and rb["trials"] > 0:
+            rb_label = rb.get("strategy_label", "主策略")
             lines.append(
-                f"| {code} | 同上窗口 | Random-Baseline({rb['trials']}次同在场率{rb['target_exposure_pct']:.1f}%随机中位｜主策略分位={rb['strategy_return_percentile']:.1f}%) | "
+                f"| {code} | 同上窗口 | Random-Baseline({rb['trials']}次同在场率{rb['target_exposure_pct']:.1f}%随机中位｜{rb_label}分位={rb['strategy_return_percentile']:.1f}%) | "
                 f"{rb['median_return_pct']:+.2f}% | — | {rb['median_max_dd_pct']:.2f}% | — | — | {rb['target_exposure_pct']:.1f}% | — | — |"
             )
 
@@ -2397,8 +2398,12 @@ def main(argv: list[str] | None = None) -> int:
     target_codes = [c.strip() for c in args.codes.split(",") if c.strip()]
     bench_symbols = ",".join(classify_security(c).symbol for c in target_codes)
     t0 = time.perf_counter()
-    requests.get(f"https://qt.gtimg.cn/q={bench_symbols}", timeout=(3.0, 5.0))
-    cold_ms = (time.perf_counter() - t0) * 1000.0
+    try:
+        with requests.get(f"https://qt.gtimg.cn/q={bench_symbols}", timeout=(3.0, 5.0)):
+            pass
+        cold_ms = (time.perf_counter() - t0) * 1000.0
+    except requests.RequestException:
+        cold_ms = 0.0
 
     with FastMultiSourceFeed() as feed:
         feed.warm_up(target_codes)
@@ -2433,17 +2438,19 @@ def main(argv: list[str] | None = None) -> int:
             l_res = run_strategy_suite(bars, policy_ctx, meta, loose_cfg)
             strict_backtests[code] = s_res
             loose_backtests[code] = l_res
-            shield_res = s_res[3]
-            random_baselines[code] = backtest_random_matched_exposure(
+            naive_res = s_res[1]
+            rb = backtest_random_matched_exposure(
                 bars,
-                target_exposure_pct=shield_res.time_in_market_pct,
-                strategy_return_pct=shield_res.total_return_pct,
-                target_position_weight=0.40,
+                target_exposure_pct=naive_res.time_in_market_pct,
+                strategy_return_pct=naive_res.total_return_pct,
+                target_position_weight=float(FROZEN_STRATEGY_CONSTANTS["naive_ma40_core_pct"]),
                 trials=MC_TRIALS,
                 decimals=meta.decimals,
                 kind=meta.kind,
                 exec_cfg=strict_cfg,
             )
+            rb["strategy_label"] = "Naive-MA40-Cap主策略"
+            random_baselines[code] = rb
             ablation_results[code] = run_macro_filter_ablation(bars, policy_ctx, meta, strict_cfg)
 
         _, _, cur_macro_label = policy_ctx.evaluate_prior_to("9999-12-31", ref_days)

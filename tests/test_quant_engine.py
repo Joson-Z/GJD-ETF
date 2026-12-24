@@ -510,9 +510,14 @@ class QuantEngineRemediationTests(unittest.TestCase):
         )
         self.assertTrue(0.0 <= rb["strategy_return_percentile"] <= 100.0)
 
-        # N4: Full protocol bundle hashes source + all constants, and research.sqlite rejects tampering at same version
+        # N4: Full protocol bundle hashes source + all constants (CRLF/LF-invariant), and research.sqlite rejects tampering
         bundle = full_protocol_bundle()
         self.assertEqual(len(str(bundle["protocol_sha256"])), 64)
+        q_norm = (ROOT / "tools/quant_engine.py").read_bytes().replace(b"\r\n", b"\n")
+        s_norm = (ROOT / "tools/splits.py").read_bytes().replace(b"\r\n", b"\n")
+        import hashlib
+        expected_src_sha = hashlib.sha256(q_norm + b"\n---SPLITS---\n" + s_norm).hexdigest()
+        self.assertEqual(bundle["definition"]["source_sha256"], expected_src_sha)
         with tempfile.TemporaryDirectory() as tmp:
             db_file = pathlib.Path(tmp) / "research_test.sqlite"
             info1 = freeze_protocol_to_research_db(db_file, naive_version=1, version=2)

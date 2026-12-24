@@ -160,8 +160,10 @@ def run(now, start=None):
             return "outside_window"
         if day < start or day.weekday() >= 5:
             return "outside_window"
-        if (os.getenv("MONITOR_MODE"), os.getenv("PUSH_CHANNEL"),
-                os.getenv("ALERT_PUSH_MODE")) != ("push", "qq", "push"):
+        push_mode = os.getenv("FUND_REVIEW_PUSH_MODE")
+        if push_mode is None or not push_mode.strip():
+            push_mode = os.getenv("ALERT_PUSH_MODE")
+        if (os.getenv("MONITOR_MODE"), os.getenv("PUSH_CHANNEL"), push_mode) != ("push", "qq", "push"):
             return "disabled"
     data = {code: fetch(code) for code in FUNDS}
     if start is None:

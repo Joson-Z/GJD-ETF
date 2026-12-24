@@ -63,7 +63,7 @@ docker compose run --rm monitor retry-wechat --date 2026-11-27 --slot 15:00
 
 这是未验证收益的复核规则。公布净值只作次日参考，不能按该价格成交。系统看不到全账户实际亏损、个人可用资金或真实交易，不自动执行。切勿把预览当成实收。
 
-经用户同意后，在云端 monitor 容器环境运行独立脚本，参数 `--send-from YYYY-MM-DD` 指定首个可发净值日。要求 `MONITOR_MODE=push`、`PUSH_CHANNEL=qq`、`ALERT_PUSH_MODE=push` 且已绑定。北京时间当晚 20:15、21:15、22:15、23:15 检查，次日 08:15 再查昨晚缺报。只接受对应日期的数据，未到齐返回 waiting，过期不回补。周末和假期无新净值不发。
+经用户同意后，在云端 monitor 容器环境运行独立脚本，参数 `--send-from YYYY-MM-DD` 指定首个可发净值日。要求 `MONITOR_MODE=push`、`PUSH_CHANNEL=qq`、`FUND_REVIEW_PUSH_MODE=push`（未设置时回退检查 `ALERT_PUSH_MODE=push`）且已绑定。北京时间当晚 20:15、21:15、22:15、23:15 检查，次日 08:15 再查昨晚缺报。只接受对应日期的数据，未到齐返回 waiting，过期不回补。周末和假期无新净值不发。
 
 同一净值日两只合并最多一条，只发相对上一净值日新出现的非观察状态。状态库在 MONITOR_DB 同目录的 `fund-review.sqlite`，按净值日先占位后投递。quiet 是无新提示，duplicate 是已处理，accepted 是平台受理，rejected、unknown 或遗留 sending 须人工核实，不自动重发。用 `python -m unittest discover -s tests -p test_fund_review.py` 离线验证。
 

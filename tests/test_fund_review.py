@@ -96,6 +96,23 @@ class FundReviewTests(unittest.TestCase):
             self.assertEqual(review.run(now.replace(hour=15), DAY), "outside_window")
             self.assertEqual(review.run(now.replace(hour=8), DAY), "outside_window")
             self.assertEqual(review.run(now.replace(day=24), DAY), "waiting")
+        # Dedicated FUND_REVIEW_PUSH_MODE decouples off-exchange review from intraday ALERT_PUSH_MODE
+        with patch.dict(
+            "os.environ",
+            MONITOR_MODE="push",
+            PUSH_CHANNEL="qq",
+            ALERT_PUSH_MODE="record",
+            FUND_REVIEW_PUSH_MODE="push",
+        ):
+            self.assertEqual(review.run(now.replace(day=24), DAY), "waiting")
+        with patch.dict(
+            "os.environ",
+            MONITOR_MODE="push",
+            PUSH_CHANNEL="qq",
+            ALERT_PUSH_MODE="push",
+            FUND_REVIEW_PUSH_MODE="off",
+        ):
+            self.assertEqual(review.run(now, DAY), "disabled")
         bot.from_env.assert_not_called()
 
     @patch.object(review, "QQBot")
