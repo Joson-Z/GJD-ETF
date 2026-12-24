@@ -9,6 +9,8 @@
 |---|---|---|
 | 修改定时简报 | [调度与命令](etf_monitor/__main__.py) → [生成与保存](etf_monitor/report.py) → [短版](etf_monitor/outlook.py) | [短版测试](tests/test_outlook.py)、原文与短版的日期 |
 | 修改 QQ 投递 | [投递状态](etf_monitor/push.py)、[QQ 客户端](etf_monitor/qq.py) | [监控测试](tests/test_monitor.py)、同一时点不重复发送 |
+| 场外基金加减仓复核 | `etf_monitor/fund_review.py`、[检查与停用](README.md#场外基金仓位复核) | `tests/test_fund_review.py`，同日净值、仅新状态、双基金合并 |
+| 多源极速行情与个人量化回测原型 | `tools/quant_engine.py`、`tools/splits.py` | `tests/test_quant_engine.py`，双源量对齐、除权份额修复、T+1 与零未来函数 |
 | 改价格预警 | [实时快照](etf_monitor/quotes.py) → [规则与事件](etf_monitor/alerts.py) → [同源 API](etf_monitor/alerts_api.py) | [预警测试](tests/test_alerts.py)、观察规则授权与去重 |
 | 改手机首页 | [页面模板](tools/app.html)、[数据打包](tools/dashboard.py) | [首页验收](tools/check_dashboard.py)、[预警交互](tools/check_alerts_ui.py) |
 | 补采历史数据 | [日内数据](tools/guanchao_daily.py)、[历史库](tools/history.py)、[云端采集](tools/cloud_collect.py) | [更新测试](tests/test_history_update.py)、[截止日测试](tests/test_cloud_collect.py) |
@@ -21,6 +23,7 @@
 ```text
 行情与公告 → monitor.sqlite → reports → deliveries → QQ 简报
 实时报价 → 规则判断 → alert_events → 仅记录或按授权推送
+两只场外基金已公布单位净值 → fund-review.sqlite → 新状态时 QQ 仓位复核
 历史采集 → history.sqlite → 统计与研究 → research.sqlite（版本与快照）
 历史统计与详情页 + 页面模板 → dashboard → dist/guanchao-app.html → 手机页面
 云端刷新 → 校验候选构建 → 发布页面、同步简报快照 → 切换 current
@@ -46,6 +49,7 @@
 | `monitor.sqlite` | `bars(provider, code, ended)`、`trade_days(day)` | [core](etf_monitor/core.py) |
 | `monitor.sqlite` | `reports(mode, day, slot)`、`report_events(mode, event_id)` | [core](etf_monitor/core.py) |
 | `monitor.sqlite` | `deliveries(day, slot)`，键中不含模式或渠道 | [core](etf_monitor/core.py) |
+| `fund-review.sqlite` | `reviews(day)`，仅净值日期、发送状态和检查时间 | `etf_monitor/fund_review.py` |
 | `monitor.sqlite` | `alert_rules(id)`、`alert_events(id)`，事件另有 `UNIQUE(rule_id, rule_version, delivery_mode, dedup_period)` | [alerts](etf_monitor/alerts.py) |
 | `history.sqlite` | `daily(symbol, day)`、`units(code, day)`、`articles(url)` | [history](tools/history.py) |
 | `research.sqlite` | `rules(id, version)`、`snapshots(hash)` | [research_archive](tools/research_archive.py) |
@@ -83,7 +87,7 @@
 1. 改云端 monitor 前先运行 `python -m tools.pull_cloud_monitor`，需本机部署配置和 SSH 凭据。核对快照差异，禁止整目录覆盖。
 2. [定时器](deploy/guanchao-refresh.timer) 在北京时间 08:30 补采、20:30 更新。[worker](deploy/guanchao-refresh.service) 从 `current` 构建，须同步 `current/tools/app.html`，仅改线上静态页会被后续构建覆盖。
 3. 云端 `current/data` 是更新主库，本地研究前取一致性备份，不用本地旧库覆盖。中断恢复按 [云端手册](ai-plan/观潮云端更新方案.md) 核对页面和快照。
-4. [2026-12-22 上线实测](ai-plan/观潮-自定义价格预警-仅记录上线验收记录.md) 中腾讯实时行情返回 200、新浪返回 403，云端监控代码与本地有差异。变更前重新核对。
+4. [2026-12-22 上线实测](ai-plan/观潮-自定义价格预警-仅记录上线验收记录.md) 中腾讯实时行情返回 HTTP OK、新浪返回 403，云端监控代码与本地有差异。变更前重新核对。
 5. [Nginx 预警路由](deploy/nginx-guanchao-alerts.conf) 为 `/guanchao/api/alerts`，设 `no-referrer`。由反代注入内部令牌，后端校验 `ALERT_PROXY_TOKEN`，勿将令牌发给浏览器。
 6. [预警写接口](etf_monitor/alerts_api.py) 要求 `X-Guanchao-Action: 1`。若带 `Sec-Fetch-Site` 必须同源，有 `Origin` 且配置允许列表时校验来源。
 7. 本地测试不得外发真实 QQ。个人持仓、密钥、口令及接收人信息不得入仓、入日志或写入页面。
