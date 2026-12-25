@@ -3,8 +3,6 @@ Description=Guanchao paper forward validation (isolated, zero real capital)
 After=docker.service network-online.target
 Requires=docker.service
 Wants=network-online.target
-StartLimitIntervalSec=4h
-StartLimitBurst=3
 
 [Service]
 Type=oneshot
@@ -12,6 +10,7 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/guanchao-paper-forward
 ExecStart=/bin/bash /home/ubuntu/guanchao-paper-forward/run_paper_forward.sh daily
 TimeoutStartSec=5min
-Restart=on-failure
-RestartSec=10min
+# Single-layer retry owned exclusively by guanchao-paper-forward.timer; never auto-restart blocked(78)
+Restart=no
+RestartPreventExitStatus=78
 UMask=0077

@@ -9,8 +9,9 @@
 |---|---|---|
 | 修改定时简报 | [调度与命令](etf_monitor/__main__.py) → [生成与保存](etf_monitor/report.py) → [短版](etf_monitor/outlook.py) | [短版测试](tests/test_outlook.py)、原文与短版的日期 |
 | 修改 QQ 投递 | [投递状态](etf_monitor/push.py)、[QQ 客户端](etf_monitor/qq.py) | [监控测试](tests/test_monitor.py)、同一时点不重复发送 |
-| 场外基金加减仓复核 | `etf_monitor/fund_review.py`、[检查与停用](README.md#场外基金仓位复核) | `tests/test_fund_review.py`，同日净值、仅新状态、双基金合并 |
+| 场外基金退出复核 | `etf_monitor/fund_review.py`、[检查与停用](README.md#场外基金仓位复核) | `tests/test_fund_review.py`，同日净值、只退不进、4只合并总览 |
 | 多源极速行情与个人量化回测原型 | `tools/quant_engine.py`、`tools/splits.py` | `tests/test_quant_engine.py`，双源量对齐、除权份额修复、T+1 与零未来函数 |
+| 纸面前瞻台账、多策略与排行榜（P0-P2） | `tools/paper_forward.py`、`tools/paper_forward_integrity.py`、`tools/paper_forward_strategies.py`、`tools/paper_forward_leaderboard.py`、`tools/pull_paper_forward.py` | `tests/test_paper_forward.py`、`tests/test_paper_forward_integrity.py`、`tests/test_paper_forward_strategies.py`、`tests/test_paper_forward_leaderboard.py`，单快照、逐键对账、Q004/Q005、全量台账榜单 |
 | 改价格预警 | [实时快照](etf_monitor/quotes.py) → [规则与事件](etf_monitor/alerts.py) → [同源 API](etf_monitor/alerts_api.py) | [预警测试](tests/test_alerts.py)、观察规则授权与去重 |
 | 改手机首页 | [页面模板](tools/app.html)、[数据打包](tools/dashboard.py) | [首页验收](tools/check_dashboard.py)、[预警交互](tools/check_alerts_ui.py) |
 | 补采历史数据 | [日内数据](tools/guanchao_daily.py)、[历史库](tools/history.py)、[云端采集](tools/cloud_collect.py) | [更新测试](tests/test_history_update.py)、[截止日测试](tests/test_cloud_collect.py) |
@@ -23,7 +24,7 @@
 ```text
 行情与公告 → monitor.sqlite → reports → deliveries → QQ 简报
 实时报价 → 规则判断 → alert_events → 仅记录或按授权推送
-两只场外基金已公布单位净值 → fund-review.sqlite → 新状态时 QQ 仓位复核
+4只场外基金已公布单位净值 → fund-review.sqlite → 新状态时晚间 QQ 退出复核
 历史采集 → history.sqlite → 统计与研究 → research.sqlite（版本与快照）
 历史统计与详情页 + 页面模板 → dashboard → dist/guanchao-app.html → 手机页面
 云端刷新 → 校验候选构建 → 发布页面、同步简报快照 → 切换 current
@@ -53,6 +54,7 @@
 | `monitor.sqlite` | `alert_rules(id)`、`alert_events(id)`，事件另有 `UNIQUE(rule_id, rule_version, delivery_mode, dedup_period)` | [alerts](etf_monitor/alerts.py) |
 | `history.sqlite` | `daily(symbol, day)`、`units(code, day)`、`articles(url)` | [history](tools/history.py) |
 | `research.sqlite` | `rules(id, version)`、`snapshots(hash)` | [research_archive](tools/research_archive.py) |
+| `paper_forward.sqlite` | `forward_runs(run_id)`、`forward_states(state_key)`、`forward_plans(plan_key)`、`forward_settlements(settle_key)`、`forward_batches(batch_id)`、`forward_batch_events(event_id)`、`forward_market_snapshots(snapshot_id)`、`forward_reconciliations(reconcile_id)`、`forward_alerts(alert_id)` | `tools/paper_forward.py`、`tools/paper_forward_integrity.py` |
 
 ## tools 按职责使用
 

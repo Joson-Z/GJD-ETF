@@ -1,0 +1,14 @@
+[Unit]
+Description=Guanchao paper forward independent staleness watchdog
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/guanchao-paper-forward
+ExecStart=/bin/bash /home/ubuntu/guanchao-paper-forward/run_paper_forward.sh watchdog
+TimeoutStartSec=2min
+Restart=no
+RestartPreventExitStatus=78
+UMask=0077

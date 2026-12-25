@@ -37,7 +37,9 @@ details{border-top:1px solid #e2eeea;margin-top:8px}summary{padding:12px 0;curso
 .btn-pri{background:#124b46;color:white;border-radius:10px;padding:0 14px;font-size:14px;font-weight:600}.btn-sec{background:#e9f3f0;color:#124b46;border-radius:10px;padding:0 12px;font-size:13px}.btn-del{background:#fdeceb;color:#9d2d1f;border-radius:10px;padding:0 12px;font-size:13px}
 .alert-form :disabled,.alert-actions :disabled{opacity:.48;cursor:not-allowed}
 .alert-warn{background:#fff4e2;color:#734000;border-radius:10px;padding:10px 12px;font-size:13px;margin:8px 0}.alert-err{background:#fdeceb;color:#9d2d1f;border-radius:10px;padding:10px 12px;font-size:13px;margin:8px 0}
-.alert-item{border-top:1px solid #e7efeb;padding:12px 0}.pill{display:inline-block;font-size:12px;border-radius:99px;padding:2px 9px;background:#e6f3ef;color:#146658;font-weight:600}.pill.warn{background:#fff0d6;color:#7a4400}.pill.muted{background:#edf1f0;color:#526966}</style>
+.alert-item{border-top:1px solid #e7efeb;padding:12px 0}.pill{display:inline-block;font-size:12px;border-radius:99px;padding:2px 9px;background:#e6f3ef;color:#146658;font-weight:600}.pill.warn{background:#fff0d6;color:#7a4400}.pill.muted{background:#edf1f0;color:#526966}
+.lb-tabs{display:flex;gap:6px;margin:8px 0}.lb-tabs button{flex:1;min-height:36px;border-radius:10px;background:#edf3f1;color:#1b4b46;font-size:13px;font-weight:600}.lb-tabs button.on{background:#124b46;color:white}
+.lb-row{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.8fr) minmax(0,.7fr);align-items:center;text-align:right;gap:4px;padding:9px 0;border-top:1px solid #e7efeb;font-size:13px}.lb-row>*:first-child{text-align:left;min-width:0;overflow:hidden}.lb-row b{font-size:13px}.lb-sub{font-size:11px;color:#56706e;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lb-loss{display:inline-block;font-size:10px;background:#fdeceb;color:#9d2d1f;border-radius:4px;padding:0 4px;margin-left:3px;font-weight:600}.lb-bench{background:#f7faf9;border-radius:10px;padding:4px 10px;margin-top:8px}.lb-bench .lb-row{border-top-color:#e2ece8}#pf-slot details .row{grid-template-columns:minmax(0,1.25fr) minmax(0,.9fr) minmax(0,.85fr)}@media(max-width:390px){.lb-row{font-size:12px;gap:2px}.lb-row b{font-size:12px}}</style>
 <div id="shell"><header><div id="bar"></div></header><div id="view"><div id="update-warning" role="status" hidden style="background:#fff0d6;color:#6d3900;padding:12px 16px;font-size:14px"></div><main></main></div><div id="detail" hidden></div><nav><div class="tabs"></div></nav></div>
 <script>
 const B=@BUNDLE;
@@ -501,33 +503,136 @@ async function checkUpdate(){
  box.hidden=!box.textContent;
 }
 checkUpdate();
-let pfCache=null;
+let pfCache=null,pfWin='since_start';
+function lbChart(stratCurve,benchCurve,benchLabel){
+ if(!Array.isArray(stratCurve)||stratCurve.length<2)return '<small>暂无足够净值点绘制曲线</small>';
+ const sVals=stratCurve.map(p=>Number(p.nav)),bVals=Array.isArray(benchCurve)&&benchCurve.length===stratCurve.length?benchCurve.map(p=>Number(p.nav)):[];
+ const all=sVals.concat(bVals).filter(Number.isFinite);
+ if(!all.length)return '<small>暂无净值数据</small>';
+ const hi=Math.max(...all,100.5),lo=Math.min(...all,99.5),span=(hi-lo)||1;
+ const x=i=>6+308*i/(sVals.length-1),y=v=>10+78*(hi-v)/span;
+ const pathOf=arr=>arr.map((v,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1)).join('');
+ const bPath=bVals.length?'<path d="'+pathOf(bVals)+'" stroke="#8ea7a1" stroke-width="1.6" stroke-dasharray="4 3" fill="none"/>':'';
+ return '<svg class="chart" role="img" aria-label="策略与基准净值曲线" viewBox="0 0 320 100"><path d="M6 '+y(100).toFixed(1)+'H314" stroke="#dde7e4"/>'+bPath+'<path d="'+pathOf(sVals)+'" stroke="#007f73" stroke-width="2.2" fill="none"/></svg><footer><small>'+esc(stratCurve[0].day)+' (基期100)</small><small>'+esc(stratCurve.at(-1).day)+(bVals.length?' · 虚线:'+esc(benchLabel):'')+'</small></footer>';
+}
+function renderLeaderboardCard(isStale,dueInfo){
+ const lb=pfCache&&pfCache.leaderboard;
+ if(!lb||typeof lb!=='object'||!lb.windows){
+  if(pfCache&&Array.isArray(pfCache.slots)&&pfCache.slots.length){
+   return card('模拟策略排行榜 <span class="pill muted">待接入</span>','<small>当前状态文件为旧版格式，暂不含组合级全量台账榜单；下方主验证卡与原页面功能不受影响。</small>');
+  }
+  return '';
+ }
+ const wins=lb.windows||{};
+ if(!wins[pfWin])pfWin=lb.default_window||'since_start';
+ const w=wins[pfWin]||{};
+ const isFrozen=Boolean(lb.frozen||w.frozen||isStale);
+ const isObs=Boolean(w.is_observation??lb.is_observation);
+ const badge=isFrozen?'<span class="pill warn">榜单冻结</span>':isObs?'<span class="pill muted">观察榜</span>':'<span class="pill">正式前瞻</span>';
+ const winLabels=[['since_start','起跑以来'],['20d','近20日'],['60d','近60日'],['120d','近120日']];
+ const tabsHtml='<div class="lb-tabs" role="tablist">'+winLabels.map(([k,t])=>'<button type="button" data-lbw="'+k+'" class="'+(pfWin===k?'on':'')+'">'+t+'</button>').join('')+'</div>';
+ const seedCap=Number(lb.portfolio_seed_cash);
+ const seedLabel=Number.isFinite(seedCap)&&seedCap>0?(' · 纸面资金 '+seedCap.toLocaleString()+' 元（零实盘资金）'):' · 纸面模拟（零实盘资金）';
+ const metaLine='<small>最近完整日 '+esc(lb.latest_complete_day||'—')+' · 共同样本 '+Number(lb.common_days||0)+'/'+(lb.min_days||120)+' 日'+dueInfo+seedLabel+'</small>';
+ const reasons=(w.freeze_reasons&&w.freeze_reasons.length?w.freeze_reasons:lb.freeze_reasons)||[];
+ const freezeHtml=isFrozen?'<div class="alert-err"><b>榜单已冻结</b>：'+esc(reasons.map(r=>r.message||r.code).join('；')||'数据不完整或状态陈旧，保留上次完整快照')+(lb.pending_missing_slots?'（待补 '+Number(lb.pending_missing_slots)+' 格）':'')+'</div>':'';
+ const obsHtml=!isFrozen&&isObs?'<div class="alert-warn">'+esc(w.observation_note||'不足 120 个共同交易日，当前仅作观察榜，不宣称胜者。')+'</div>':'';
+ let bodyHtml='';
+ if(!w.available){
+  bodyHtml='<div class="alert-warn">'+esc(w.unavailable_reason||'当前窗口样本不足，暂不展示排名。')+'</div>';
+ }else{
+  const bTr=w.benchmarks&&w.benchmarks.csi300_tr,b300=w.benchmarks&&w.benchmarks.bh_510300,bEq5=w.benchmarks&&w.benchmarks.bh_equal5;
+  const rows=Array.isArray(w.rows)?w.rows:[];
+  const header='<div class="lb-row"><small>策略 (版本)</small><small>收益</small><small>超额(pp)</small><small>回撤</small><small>仓位</small></div>';
+  const stratHtml=rows.map(r=>{
+   const rk=r.rank==null?'—':(r.rank===1?'🥇':r.rank===2?'🥈':r.rank===3?'🥉':String(r.rank));
+   const exHtml=r.excess_pct==null?'<small>缺失</small>':color(r.excess_pct,'');
+   const lossTag=r.negative_but_outperformed?'<span class="lb-loss">仍亏损</span>':'';
+   return '<div class="lb-row"><div><b>'+rk+' '+esc(r.strategy)+'</b>'+lossTag+'<span class="lb-sub">v'+esc(r.version)+' · '+esc(r.gate_summary||'')+'</span></div><div>'+color(r.return_pct,'%')+'</div><div>'+exHtml+'</div><div>'+Number(r.max_drawdown_pct||0).toFixed(1)+'%</div><div>'+Number(r.avg_position_pct||0).toFixed(0)+'%</div></div>';
+  }).join('');
+  const benchRow=(b,tag)=>{
+   if(!b)return '';
+   const ret=b.available?color(b.return_pct,'%'):'<small>缺失</small>';
+   const mdd=b.available?Number(b.max_drawdown_pct||0).toFixed(1)+'%':'—';
+   return '<div class="lb-row"><div><b>— '+esc(b.name)+'</b><span class="lb-sub">'+esc(tag)+' · '+esc(b.source||'')+'</span></div><div>'+ret+'</div><div><small>基准</small></div><div>'+mdd+'</div><div><small>'+(b.is_proxy&&b.fees?'费'+b.fees:'—')+'</small></div></div>';
+  };
+  const benchBox='<div class="lb-bench"><small>对照基准（不计入策略名次）</small>'+benchRow(bTr,'主基准')+benchRow(b300,'ETF代理')+benchRow(bEq5,'ETF代理')+'</div>';
+  const refCurve=bTr&&bTr.available?bTr.curve:(b300&&b300.available?b300.curve:[]);
+  const refLabel=bTr&&bTr.available?'沪深300全收益':'510300代理';
+  const detailsHtml=rows.map(r=>{
+   const etfs=(r.etf_contributions||[]).map(e=>'<div class="row compact"><span><b>'+esc(e.code)+'</b><small>'+esc(e.latest_signal||'')+'</small></span><span>贡献 '+num(e.contribution_pct,'%')+'</span><small>'+e.trades+'笔/费'+Number(e.fees||0).toFixed(1)+'</small></div>').join('');
+   const unfilled=r.unfilled_events&&r.unfilled_events.length?'<small>未成交记录：'+esc(r.unfilled_events.join('；'))+'</small>':'';
+   const proxyEx=r.excess_510300_proxy_pct!=null?' · 相对510300代理 '+num(r.excess_510300_proxy_pct,'pp'):'';
+   return '<details><summary>'+esc(r.strategy)+' (v'+esc(r.version)+') · 详情与净值曲线</summary>'+
+    lbChart(r.curve,refCurve,refLabel)+
+    '<small>期末权益 '+Number(r.end_equity||0).toLocaleString()+' 元 · 成交 '+Number(r.trade_count||0)+' 笔 · 手续费 '+Number(r.total_fees||0).toFixed(2)+' 元 · 换手 '+Number(r.turnover_pct||0).toFixed(1)+'%'+proxyEx+'</small>'+
+    unfilled+
+    '<div class="row"><small>标的 / 信号</small><small>组合贡献</small><small>笔数/费用</small></div>'+etfs+
+    '</details>';
+  }).join('');
+  bodyHtml=header+stratHtml+benchBox+detailsHtml;
+ }
+ return card('模拟策略排行榜 '+badge,metaLine+tabsHtml+freezeHtml+obsHtml+bodyHtml+'<small>'+esc(pfCache.backtest_separate_note||'本榜仅统计真实前瞻逐日台账，不与起跑前历史回测混排。')+' 基准不参与策略名次。</small>');
+}
 function renderPaperForward(){
  const box=document.getElementById('pf-slot');
  if(!box)return;
- if(!pfCache||!Array.isArray(pfCache.slots)||!pfCache.slots.length){box.innerHTML='';return;}
- const isErr=pfCache.state==='error';
+ if(!pfCache){box.innerHTML='';return;}
+ const st=String(pfCache.integrity_state||pfCache.state||'ok');
+ const pubAt=String(pfCache.published_at||pfCache.generated_at||'');
+ const pubMs=Date.parse(pubAt);
+ const clientStale=!Number.isFinite(pubMs)||(Date.now()-pubMs>26*3600000);
+ const dayLag=Boolean(pfCache.due_day&&pfCache.latest_complete_day&&pfCache.latest_complete_day<pfCache.due_day);
+ const isBlocked=st==='blocked'||st==='error';
+ const isWaiting=st==='waiting';
+ const isStale=Boolean(pfCache.stale)||clientStale||dayLag||isBlocked||isWaiting;
+ const hasSlots=Array.isArray(pfCache.slots)&&pfCache.slots.length>0;
+ if(!hasSlots){
+  if(isStale||isBlocked){
+   box.innerHTML=card('纸面前瞻 <span class="pill warn">状态异常</span>','<div class="alert-err">'+esc(pfCache.error||'暂时无法读取纸面前瞻数据，原页面其他功能不受影响。')+'</div><small>标准 10,000 元纸面台账，与个人持仓无关。</small>');
+  }else{
+   box.innerHTML='';
+  }
+  return;
+ }
  const primary=pfCache.slots.filter(s=>s.role==='primary');
  const minD=pfCache.min_days||120;
  const doneAll=primary.length&&primary.every(s=>s.completed);
- const badge=isErr?'<span class="pill warn">执行异常</span>':doneAll?'<span class="pill">已达标</span>':'<span class="pill muted">零实盘资金</span>';
+ const badge=isBlocked?'<span class="pill warn">阻断待查</span>':
+  isWaiting?'<span class="pill warn">等待数据</span>':
+  isStale?'<span class="pill warn">快照已旧</span>':
+  st==='not_due'?'<span class="pill muted">休市/未到时</span>':
+  doneAll?'<span class="pill">已达标</span>':'<span class="pill muted">零实盘资金</span>';
  const maxDays=primary.length?Math.max(...primary.map(s=>s.active_days||0)):0;
  const trades=(pfCache.pending_orders||[]).filter(o=>o.role==='primary'&&o.has_trade);
  const rows=primary.map(s=>'<div class="row compact"><span><b>'+esc(s.code)+'</b><small>'+s.active_days+'/'+minD+'天 · 穿'+s.ma40_cross_down+'/'+s.ma40_cross_up+'</small></span><span>'+color(s.return_pct,'%')+'</span><small>回撤 '+Number(s.max_drawdown_pct||0).toFixed(2)+'%</small></div>').join('');
  const shadows=pfCache.slots.map(s=>'<div class="row compact"><span>'+esc(s.code)+' · '+esc(s.strategy.replace('Trend-Cap-',''))+(s.role==='primary'?'(主)':'')+'</span><span>'+color(s.return_pct,'%')+'</span><small>'+s.trade_count+'笔/'+Number(s.max_drawdown_pct||0).toFixed(1)+'%</small></div>').join('');
  const pendingHtml=(pfCache.pending_orders||[]).filter(o=>o.role==='primary').map(o=>'<div class="row compact" style="grid-template-columns:64px 1fr"><span><b>'+esc(o.code)+'</b><small>'+esc(o.target_day.slice(5))+'</small></span><span style="text-align:left;font-size:13px">'+(o.has_trade?'<b class="red">'+esc(o.summary)+'</b>':esc(o.summary))+'<small>收盘 '+esc(o.signal_close)+' / MA40 '+esc(o.ma40)+'</small></span></div>').join('');
- const errHtml=isErr?'<div class="alert-err">'+esc(pfCache.error||'最近一次运行异常')+'</div>':'';
+ const dueInfo=pfCache.due_day?(' · 应结 '+esc(pfCache.due_day)+' · 完整至 '+esc(pfCache.latest_complete_day||'—')+(Number.isFinite(pfCache.expected_count)?' ('+Number(pfCache.settled_count||0)+'/'+Number(pfCache.expected_count||0)+')':'')):'';
+ const retryNote=pfCache.next_retry_at?(' · 下次复核 '+esc(String(pfCache.next_retry_at).replace('T',' ').slice(5,16))):'';
+ const errMsg=pfCache.error||(clientStale?'状态文件超过 26 小时未更新，以下为上次完整快照':dayLag?'最新交易日尚未完成结算，以下为上次完整快照':'最近一次运行异常，以下为上次完整快照');
+ const errHtml=isStale?'<div class="alert-err">'+esc(errMsg)+retryNote+'</div>':'';
  const tradeNote=trades.length?'主验证次日有 '+trades.length+' 条交易指令：'+trades.map(o=>o.code).join('、'):'主验证次日全部观望/持有';
- box.innerHTML=card('纸面前瞻 '+badge,'<small>Naive-MA40-Cap 主验证 · 进度 '+maxDays+'/'+minD+' 天 · 协议 '+esc(pfCache.protocol_sha256||'')+' · '+esc(String(pfCache.generated_at||'').replace('T',' ').slice(0,16))+'</small>'+errHtml+'<p class="compact">'+esc(tradeNote)+'</p><div class="row"><small>标的 / 进度</small><small>累计收益</small><small>最大回撤</small></div>'+rows+'<details><summary>次日预挂单（主验证）</summary>'+(pendingHtml||'<small>暂无待结算挂单</small>')+'</details><details><summary>三策略对照（含影子）</summary><div class="row"><small>标的 · 策略</small><small>收益</small><small>笔数/回撤</small></div>'+shadows+'</details><small>标准化 10,000 元纸面台账，与个人持仓无关。</small>');
+ const primaryCard=card('纸面前瞻 '+badge,'<small>Naive-MA40-Cap 主验证 · 进度 '+maxDays+'/'+minD+' 天'+dueInfo+' · 协议 '+esc(pfCache.protocol_sha256||'')+' · '+esc(pubAt.replace('T',' ').slice(0,16))+'</small>'+errHtml+'<p class="compact">'+esc(tradeNote)+'</p><div class="row"><small>标的 / 进度</small><small>累计收益</small><small>最大回撤</small></div>'+rows+'<details><summary>次日预挂单（主验证）</summary>'+(pendingHtml||'<small>暂无待结算挂单</small>')+'</details><details><summary>三策略对照（含影子）</summary><div class="row"><small>标的 · 策略</small><small>收益</small><small>笔数/回撤</small></div>'+shadows+'</details><small>标准化 10,000 元纸面台账，与个人持仓无关。</small>');
+ box.innerHTML=renderLeaderboardCard(isStale,dueInfo)+primaryCard;
+ box.querySelectorAll('button[data-lbw]').forEach(btn=>btn.onclick=()=>{pfWin=btn.dataset.lbw;renderPaperForward();});
 }
 async function loadPaperForward(){
  if(!isOnlineAlerts())return;
  try{
   const res=await fetch('./paper-forward.json',{cache:'no-store'});
-  if(!res.ok)return;
-  pfCache=await res.json();
-  renderPaperForward();
- }catch{}
+  if(!res.ok)throw Error('http '+res.status);
+  const parsed=await res.json();
+  if(!parsed||typeof parsed!=='object')throw Error('bad json');
+  pfCache=parsed;
+ }catch{
+  if(!pfCache){
+   pfCache={state:'error',integrity_state:'error',stale:true,error:'暂时无法读取纸面前瞻状态（文件缺失或格式异常）',slots:[],pending_orders:[],recent_settlements:[]};
+  }else{
+   pfCache=Object.assign({},pfCache,{stale:true,error:pfCache.error||'纸面前瞻状态刷新失败，以下为上次读取快照'});
+  }
+ }
+ renderPaperForward();
 }
 loadPaperForward();
 const _origRoute=route;

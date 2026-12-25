@@ -1,0 +1,10 @@
+[Unit]
+Description=Guanchao paper forward independent watchdog timer
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 21:35,23:15,08:50,09:15 Asia/Shanghai
+AccuracySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

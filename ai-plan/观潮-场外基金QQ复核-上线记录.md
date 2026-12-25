@@ -14,6 +14,17 @@
 
 首次定时调用及正式 QQ 受理、手机实收均待验证。检查专用目录的 last-status 和独立库 reviews。无新状态静默，等待净值不表示故障。没有全账户实时仓位，无法自动判断用户风险预算。脚本不读取本地个人档案，不收集或发送资产金额。
 
+## 2026-12-25 升级上线（4 只只退不进退出复核 · 选项 B）
+
+2026-12-25 17:12（北京时间，非推送窗口 `09:00–19:59`），按已获复审放行的 [部署审批单](观潮-场外基金退出复核-部署审批单.md) 完成云端独立脚本升级，范围扩展为 `025500`、`011840`、`014320`、`016708`（只退不进，绝不发出场外加仓提示，支持单只异常隔离、均线缓冲及 60 条历史续窗计数）。
+
+- **上线前核查与备份**：确认云端旧版 SHA-256 为 `a1f20f863f5e74d2157487576faa3377754d045dbb4265327b9d832d062c85e4`，已保留权限备份为 `/home/ubuntu/.local/share/guanchao-fund-review/fund_review.py.bak-20261225`（0600）。核对 `fund-review.sqlite` 仅有 `2026-12-23`、`2026-12-24` 两日 `quiet` 记录，`2026-12-25` 尚未占位。
+- **二进制同步与指纹核对**：SFTP 二进制覆盖同步至 `/home/ubuntu/.local/share/guanchao-fund-review/fund_review.py`（0600），云端与本地 `sha256sum` 均为 `597ae98e52c3fd6f9aef878497c04a2e6be592d9c97f713dd10dd8723e3ccfdd`。
+- **云端只读预览**：`docker compose exec -T monitor python - < /home/ubuntu/.local/share/guanchao-fund-review/fund_review.py` 在容器内 4 只基金全部返回正常，输出 `2026-12-24` 预览（025500 破位控险复核、011840 观察不动、014320 破位控险复核、016708 弱势禁买，无新增触发）。
+- **云端隔离回放（不发真实 QQ）**：容器内临时隔离目录 + mock sender 回放验证合并发送 1 条（标题「观潮｜场外退出复核」）、次晨同日去重返回 `duplicate`、单只分红隔离标 `人工核对` 不阻断其余 3 只（`ISOLATED_REPLAY_OK: accepted duplicate calls= 1`），临时文件已清理。
+- **既有任务与回退核对**：`run.sh` 语法通过，crontab 专用行 `15 8,20,21,22,23 * * * /home/ubuntu/.local/share/guanchao-fund-review/run.sh` 原样保留；窗口外执行 `--send-from 2026-12-23` 返回 `outside_window`；`monitor` 容器正常运行，原有 5 时点简报及场内价格预警未改动。停推/回退须先移除或注释专用 cron 行，再按需还原 `fund_review.py.bak-20261225`。
+- **待自然触发核验**：今晚 `20:15`（及 `21:15/22:15/23:15`、次晨 `08:15`）将首次按新版 4 只退出复核规则自动运行，自然触发后的真实 QQ 受理与手机实收待观察（查 `last-status` 与 `fund-review.sqlite`）。
+
 ## 开发复核提示
 
 用 Medium 只读复核 etf_monitor/fund_review.py、tests/test_fund_review.py 与既有 etf_monitor/qq.py 的接口。已知盘中 ETF 快照无法代表场外基金净值，核对两基金错日、分红、暂停申赎和推送超时，给出可复现的边界用例及修复建议。验收要求同日最多一条，未知结果不重发，测试不发真实 QQ。普通实现与回归可按 Low 推进。
