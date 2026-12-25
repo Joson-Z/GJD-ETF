@@ -2228,9 +2228,14 @@ def render_markdown_report(
         )
     lines.append("")
     lines.append("## 1. 多源实时行情连接池测速与盘口提取")
-    lines.append(
-        f"- 预热后常驻连接池单次并发取价：**{feed_bench['warm_ms']:.1f} ms**（冷连接 `{feed_bench['cold_ms']:.1f} ms`，提速 **{feed_bench['speedup']:.1f}x**；注：云端新浪若返 403 则自动单源运行）"
-    )
+    if feed_bench.get("cold_ms") is not None and feed_bench.get("speedup") is not None:
+        lines.append(
+            f"- 预热后常驻连接池单次并发取价：**{feed_bench['warm_ms']:.1f} ms**（冷连接 `{feed_bench['cold_ms']:.1f} ms`，提速 **{feed_bench['speedup']:.1f}x**；注：云端新浪若返 403 则自动单源运行）"
+        )
+    else:
+        lines.append(
+            f"- 预热后常驻连接池单次并发取价：**{feed_bench['warm_ms']:.1f} ms**（冷连接探测**不可用**，跳过加速比计算；注：云端新浪若返 403 则自动单源运行）"
+        )
     lines.append("")
     lines.append("| 代码 | 名称 | 最新价 | 日内高低 | 买一/卖一(点差) | IOPV(折溢价) | 源状态 | 行情时间 |")
     lines.append("|---|---|---:|---|---:|---:|---|---|")
@@ -2401,9 +2406,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with requests.get(f"https://qt.gtimg.cn/q={bench_symbols}", timeout=(3.0, 5.0)):
             pass
-        cold_ms = (time.perf_counter() - t0) * 1000.0
+        cold_ms: float | None = (time.perf_counter() - t0) * 1000.0
     except requests.RequestException:
-        cold_ms = 0.0
+        cold_ms = None
 
     with FastMultiSourceFeed() as feed:
         feed.warm_up(target_codes)
@@ -2413,7 +2418,7 @@ def main(argv: list[str] | None = None) -> int:
         feed_bench = {
             "cold_ms": cold_ms,
             "warm_ms": warm_ms,
-            "speedup": cold_ms / max(warm_ms, 1.0),
+            "speedup": (cold_ms / max(warm_ms, 1.0)) if cold_ms is not None else None,
             "quotes": quotes,
         }
 

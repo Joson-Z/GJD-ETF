@@ -2,9 +2,9 @@
 
 Enforces the frozen protocol recorded in `data/research.sqlite` without modifying
 `tools/quant_engine.py` or `tools/splits.py`:
-- Primary validation: `Q003_NAIVE_MA40_CAP` v1 (`Naive-MA40-Cap`)
-- Shadow observations: `Q001_TREND_CAP_SHIELD` v2 (`Trend-Cap-Shield`) and
-  `Q002_TREND_CAP_HUNTER_SHADOW` v2 (`Trend-Cap-Hunter`)
+- Primary validation: `Q003_NAIVE_MA40_CAP` v2 (`Naive-MA40-Cap`)
+- Shadow observations: `Q001_TREND_CAP_SHIELD` v3 (`Trend-Cap-Shield`) and
+  `Q002_TREND_CAP_HUNTER_SHADOW` v3 (`Trend-Cap-Hunter`)
 
 Protocol rules:
 1. Verify live `source_sha256` & `protocol_sha256` against `data/research.sqlite` before every action.
@@ -58,9 +58,9 @@ DEFAULT_CODES = ("588170", "512480", "515980", "562500", "510300")
 MIN_FORWARD_DAYS = 120
 
 FROZEN_RULES: tuple[tuple[str, int, str, str], ...] = (
-    ("Q003_NAIVE_MA40_CAP", 1, "primary_paper_forward", "Naive-MA40-Cap"),
-    ("Q001_TREND_CAP_SHIELD", 2, "shadow_paper_forward", "Trend-Cap-Shield"),
-    ("Q002_TREND_CAP_HUNTER_SHADOW", 2, "shadow_paper_forward", "Trend-Cap-Hunter"),
+    ("Q003_NAIVE_MA40_CAP", 2, "primary_paper_forward", "Naive-MA40-Cap"),
+    ("Q001_TREND_CAP_SHIELD", 3, "shadow_paper_forward", "Trend-Cap-Shield"),
+    ("Q002_TREND_CAP_HUNTER_SHADOW", 3, "shadow_paper_forward", "Trend-Cap-Hunter"),
 )
 
 

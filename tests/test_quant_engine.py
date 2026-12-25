@@ -31,6 +31,7 @@ from tools.quant_engine import (
     parse_sina_rich,
     parse_tencent_rich,
     reconcile_quotes,
+    render_markdown_report,
     replay_5m_handbook_tiers,
     run_macro_filter_ablation,
     simulate_two_bucket_verification_plan,
@@ -547,8 +548,8 @@ class QuantEngineRemediationTests(unittest.TestCase):
             "result": {
                 "status": {"code": 0},
                 "data": [
-                    {"day": "2026-11-27 09:35:00", "open": "1.00", "high": "1.02", "low": "0.99", "close": "1.01", "volume": "1000", "amount": "1010"},
-                    {"day": "2026-11-27 09:40:00", "open": "1.01", "high": "1.03", "low": "1.00", "close": "1.02", "volume": "1200", "amount": "1224"},
+                    {"day": "2026-11-27 09:35:00", "open": "1.00", "high": "1.02", "low": "0.99", "close": "1.01", "volume": "1100", "amount": "1111"},
+                    {"day": "2026-11-27 09:40:00", "open": "1.01", "high": "1.03", "low": "1.00", "close": "1.02", "volume": "1300", "amount": "1326"},
                 ],
             }
         }
@@ -575,6 +576,19 @@ class QuantEngineRemediationTests(unittest.TestCase):
         t_spy.close.assert_called_once()
         s_spy.close.assert_called_once()
         a_spy.close.assert_called_once()
+
+    def test_p2_cold_probe_unavailable_omits_fake_zero_speedup(self):
+        md = render_markdown_report(
+            {"cold_ms": None, "warm_ms": 36.2, "speedup": None, "quotes": {}},
+            {},
+            {"policy_days_count": 0, "broad_sync_count": 0, "broad_computable_count": 0, "current_label": "测试"},
+            {},
+            {},
+            {},
+        )
+        self.assertIn("不可用", md)
+        self.assertNotIn("0.0 ms", md)
+        self.assertNotIn("0.0x", md)
 
 
 if __name__ == "__main__":
