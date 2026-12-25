@@ -1,0 +1,10 @@
+[Unit]
+Description=Guanchao weekday evening paper forward validation timer
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 21:10:00 Asia/Shanghai
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

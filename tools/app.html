@@ -266,7 +266,8 @@ function home(){
  const hero='<div class="hero"><div class="line" style="border:0;padding:0"><span class="eyebrow">资金观察</span><small>'+D+'</small></div><h1>'+lead+'</h1><div class="pulse"><div><small>当日估算净申购</small><strong>'+num(net)+'</strong><small>亿元 · 7 只固定样本</small></div><div><small>近 20 日 · 橙入绿出</small>'+chart(days20,true)+'</div></div><a href="#2" class="line"><span>'+note+'</span><span>›</span></a></div>';
  const funds=card('指数与资金 · '+D,table()+'<small>金额由份额变化与净值估算。无法确认申购者。</small><a class="link" href="#2">查看申购持续性</a><a class="link" href="#3">离场后观察 · 选择 ETF</a>');
  const alertsCard=card('价格预警','<small>沪深场内 ETF 与 A 股个股 · 云端自动盯盘 · QQ 机器人「追追」单聊提醒</small><a class="link" href="#0/alerts"><div><b>管理我的价格预警</b><small>设置目标价、查看生效状态与触发记录</small></div></a>');
- return (B.daily>D?brief()+hero:hero+brief())+grid(alertsCard+nextSession()+pressure()+funds,support()+card('政策与公开材料 · '+(policy[0]?.day||'待更新'),policy.slice(0,2).map(news).join('')+'<a class="link" href="#1">全部政策与工具</a>')+card('研究进展',link('matched','集中申购有何不同？','R003 · 仅历史探索，未启用前瞻信号')+links(['research'])));
+ const pfCard='<div id="pf-slot"></div>';
+ return (B.daily>D?brief()+hero:hero+brief())+grid(alertsCard+pfCard+nextSession()+pressure()+funds,support()+card('政策与公开材料 · '+(policy[0]?.day||'待更新'),policy.slice(0,2).map(news).join('')+'<a class="link" href="#1">全部政策与工具</a>')+card('研究进展',link('matched','集中申购有何不同？','R003 · 仅历史探索，未启用前瞻信号')+links(['research'])));
 }
 function renderTab(){
  const v=B.series[selected];
@@ -500,5 +501,37 @@ async function checkUpdate(){
  box.hidden=!box.textContent;
 }
 checkUpdate();
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkUpdate()});
+let pfCache=null;
+function renderPaperForward(){
+ const box=document.getElementById('pf-slot');
+ if(!box)return;
+ if(!pfCache||!Array.isArray(pfCache.slots)||!pfCache.slots.length){box.innerHTML='';return;}
+ const isErr=pfCache.state==='error';
+ const primary=pfCache.slots.filter(s=>s.role==='primary');
+ const minD=pfCache.min_days||120;
+ const doneAll=primary.length&&primary.every(s=>s.completed);
+ const badge=isErr?'<span class="pill warn">执行异常</span>':doneAll?'<span class="pill">已达标</span>':'<span class="pill muted">零实盘资金</span>';
+ const maxDays=primary.length?Math.max(...primary.map(s=>s.active_days||0)):0;
+ const trades=(pfCache.pending_orders||[]).filter(o=>o.role==='primary'&&o.has_trade);
+ const rows=primary.map(s=>'<div class="row compact"><span><b>'+esc(s.code)+'</b><small>'+s.active_days+'/'+minD+'天 · 穿'+s.ma40_cross_down+'/'+s.ma40_cross_up+'</small></span><span>'+color(s.return_pct,'%')+'</span><small>回撤 '+Number(s.max_drawdown_pct||0).toFixed(2)+'%</small></div>').join('');
+ const shadows=pfCache.slots.map(s=>'<div class="row compact"><span>'+esc(s.code)+' · '+esc(s.strategy.replace('Trend-Cap-',''))+(s.role==='primary'?'(主)':'')+'</span><span>'+color(s.return_pct,'%')+'</span><small>'+s.trade_count+'笔/'+Number(s.max_drawdown_pct||0).toFixed(1)+'%</small></div>').join('');
+ const pendingHtml=(pfCache.pending_orders||[]).filter(o=>o.role==='primary').map(o=>'<div class="row compact" style="grid-template-columns:64px 1fr"><span><b>'+esc(o.code)+'</b><small>'+esc(o.target_day.slice(5))+'</small></span><span style="text-align:left;font-size:13px">'+(o.has_trade?'<b class="red">'+esc(o.summary)+'</b>':esc(o.summary))+'<small>收盘 '+esc(o.signal_close)+' / MA40 '+esc(o.ma40)+'</small></span></div>').join('');
+ const errHtml=isErr?'<div class="alert-err">'+esc(pfCache.error||'最近一次运行异常')+'</div>':'';
+ const tradeNote=trades.length?'主验证次日有 '+trades.length+' 条交易指令：'+trades.map(o=>o.code).join('、'):'主验证次日全部观望/持有';
+ box.innerHTML=card('纸面前瞻 '+badge,'<small>Naive-MA40-Cap 主验证 · 进度 '+maxDays+'/'+minD+' 天 · 协议 '+esc(pfCache.protocol_sha256||'')+' · '+esc(String(pfCache.generated_at||'').replace('T',' ').slice(0,16))+'</small>'+errHtml+'<p class="compact">'+esc(tradeNote)+'</p><div class="row"><small>标的 / 进度</small><small>累计收益</small><small>最大回撤</small></div>'+rows+'<details><summary>次日预挂单（主验证）</summary>'+(pendingHtml||'<small>暂无待结算挂单</small>')+'</details><details><summary>三策略对照（含影子）</summary><div class="row"><small>标的 · 策略</small><small>收益</small><small>笔数/回撤</small></div>'+shadows+'</details><small>标准化 10,000 元纸面台账，与个人持仓无关。</small>');
+}
+async function loadPaperForward(){
+ if(!isOnlineAlerts())return;
+ try{
+  const res=await fetch('./paper-forward.json',{cache:'no-store'});
+  if(!res.ok)return;
+  pfCache=await res.json();
+  renderPaperForward();
+ }catch{}
+}
+loadPaperForward();
+const _origRoute=route;
+route=function(){_origRoute();if(!tab&&pfCache)renderPaperForward();};
+window.onhashchange=route;
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkUpdate();loadPaperForward();}});
 </script></html>
