@@ -4,9 +4,9 @@ Strictly isolated from `tools/quant_engine.py` and `tools/splits.py` so existing
 protocol hashes for Q001-Q003 remain bit-for-bit untouched.
 
 Strategies registered here:
-- `Q004_LEFT_D_BATCH` v1 (`D-Left-Batch`): Left-side drawdown staged buying + crash-dip reserve
+- `Q004_LEFT_D_BATCH` v2 (`D-Left-Batch`): Left-side drawdown staged buying + crash-dip reserve
   + 25% drawdown exit cap, strictly single-direction per day, zero lookahead.
-- `Q005_MOMENTUM_ROTATION` v1 (`Momentum-Rotation`): Weekly cross-sectional 20d momentum top-2
+- `Q005_MOMENTUM_ROTATION` v2 (`Momentum-Rotation`): Weekly cross-sectional 20d momentum top-2
   rotation over industry ETFs vs 510300 benchmark slot (cash-constrained 5x10,000 yuan).
 
 Any change to signal, execution, state, parameters, or data dependencies requires incrementing
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -23,8 +24,8 @@ from datetime import date
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from etf_monitor.quotes import SecurityMeta
-from tools.paper_forward_integrity import next_official_session
+from etf_monitor.quotes import SecurityMeta, classify_security
+from tools.paper_forward_integrity import next_official_session, previous_official_session
 from tools.quant_engine import (
     ExecutionConfig,
     STANDARD_BENCHMARK_CASH,
@@ -42,8 +43,8 @@ from tools.splits import OhlcvBar
 ROOT = Path(__file__).resolve().parents[1]
 
 EXTENSION_RULES: tuple[tuple[str, int, str, str], ...] = (
-    ("Q004_LEFT_D_BATCH", 1, "shadow_paper_forward", "D-Left-Batch"),
-    ("Q005_MOMENTUM_ROTATION", 1, "shadow_paper_forward", "Momentum-Rotation"),
+    ("Q004_LEFT_D_BATCH", 2, "shadow_paper_forward", "D-Left-Batch"),
+    ("Q005_MOMENTUM_ROTATION", 2, "shadow_paper_forward", "Momentum-Rotation"),
 )
 
 EXTENSION_STRATEGY_CONSTANTS: dict[str, object] = {
@@ -56,6 +57,8 @@ EXTENSION_STRATEGY_CONSTANTS: dict[str, object] = {
         "commission_rate": 0.0001,
         "min_commission": 0.10,
         "stock_sell_stamp_tax": 0.0005,
+        "buy_quantity": "fixed_at_signal_limit_or_close_plus_tick",
+        "insufficient_cash": "cancel_whole_order",
     },
     "q004_left_d_batch": {
         "ref_high_lookback": 20,
@@ -107,50 +110,24 @@ def extension_protocol_bundle() -> dict[str, object]:
 
 
 def freeze_extension_rules_to_research_db(db_path: Path | None = None) -> dict[str, object]:
-    """Append frozen Q004/Q005 v1 definitions to `research.sqlite` without modifying Q001-Q003."""
+    """Append the registered extension versions without changing earlier research evidence."""
     target = db_path or (ROOT / "data/research.sqlite")
     bundle = extension_protocol_bundle()
     full_def = bundle["definition"]
     assert isinstance(full_def, dict)
-
-    records = (
-        (
-            "Q004_LEFT_D_BATCH",
-            1,
-            json.dumps(
-                {
-                    "id": "Q004_LEFT_D_BATCH",
-                    "version": 1,
-                    "role": "shadow_paper_forward",
-                    "protocol_sha256": bundle["protocol_sha256"],
-                    "source_sha256": full_def["source_sha256"],
-                    "warmup_bars": WARMUP_BARS,
-                    "execution": EXTENSION_STRATEGY_CONSTANTS["execution_strict"],
-                    "params": EXTENSION_STRATEGY_CONSTANTS["q004_left_d_batch"],
-                },
-                sort_keys=True,
-                ensure_ascii=False,
-            ),
-        ),
-        (
-            "Q005_MOMENTUM_ROTATION",
-            1,
-            json.dumps(
-                {
-                    "id": "Q005_MOMENTUM_ROTATION",
-                    "version": 1,
-                    "role": "shadow_paper_forward",
-                    "protocol_sha256": bundle["protocol_sha256"],
-                    "source_sha256": full_def["source_sha256"],
-                    "warmup_bars": WARMUP_BARS,
-                    "execution": EXTENSION_STRATEGY_CONSTANTS["execution_strict"],
-                    "params": EXTENSION_STRATEGY_CONSTANTS["q005_momentum_rotation"],
-                },
-                sort_keys=True,
-                ensure_ascii=False,
-            ),
-        ),
-    )
+    records = []
+    for sid, version, role, _ in EXTENSION_RULES:
+        definition = {
+            "id": sid,
+            "version": version,
+            "role": role,
+            "protocol_sha256": bundle["protocol_sha256"],
+            "source_sha256": full_def["source_sha256"],
+            "warmup_bars": WARMUP_BARS,
+            "execution": EXTENSION_STRATEGY_CONSTANTS["execution_strict"],
+            "params": EXTENSION_STRATEGY_CONSTANTS[sid.lower()],
+        }
+        records.append((sid, version, json.dumps(definition, sort_keys=True, ensure_ascii=False)))
 
     with closing(sqlite3.connect(target)) as db, db:
         db.execute(
@@ -198,6 +175,29 @@ def verify_extension_protocol(research_db: Path) -> dict[str, str]:
     return {"protocol_sha256": live_proto, "source_sha256": live_src}
 
 
+class PlanConflict(ValueError):
+    """A previously witnessed order is no longer reproducible from its signal inputs."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(f"{code} 预挂订单与信号日复核结果不符，已停止撮合")
+
+
+def witnessed_orders(
+    code: str, expected: list[dict[str, object]], recorded: Mapping[str, object] | None,
+    signal_close: float,
+) -> list[dict[str, object]]:
+    # Only standalone research calls omit a ledger row. A live cycle always
+    # supplies the already digest-checked row, never a replacement order.
+    if recorded is None:
+        return expected
+    raw = str(recorded["orders_json"])
+    if (raw != json.dumps(expected, sort_keys=True, ensure_ascii=False)
+            or abs(float(recorded["signal_close"]) - signal_close) > 1e-8):
+        raise PlanConflict(code)
+    return json.loads(raw)
+
+
 def _affordable_lots(budget_yuan: float, cash: float, fill_price: float, kind: str, exec_cfg: ExecutionConfig) -> int:
     """Compute maximum affordable 100-share lots within `min(budget_yuan, cash)` including fees."""
     cap = min(budget_yuan, cash)
@@ -216,6 +216,13 @@ def _affordable_lots(budget_yuan: float, cash: float, fill_price: float, kind: s
 def _plan_digest(signal_day: str, target_day: str, sid: str, code: str, prev_c: float, orders_json: str) -> str:
     payload = f"{signal_day}|{target_day}|{sid}|{code}|{prev_c:.6f}|{orders_json}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def opening_buy_shares(cash: float, signal_close: float, meta: SecurityMeta,
+                       exec_cfg: ExecutionConfig = ExecutionConfig(strict=True)) -> int:
+    """Fix the submitted quantity at T close, including one tick of expected slippage."""
+    quote = round_tick(signal_close + (10 ** -meta.decimals if exec_cfg.strict else 0), meta.decimals)
+    return 100 * _affordable_lots(cash, cash, quote, meta.kind, exec_cfg)
 
 
 def _tranche_take_profit_price(tr: Mapping[str, object], decimals: int, take_profit_pct: float = 0.055) -> float:
@@ -453,6 +460,12 @@ def _q004_evaluate_signal(
                 }
             )
 
+    for order in orders:
+        if order["action"] == "limit_buy":
+            order["shares"] = 100 * _affordable_lots(
+                float(order["budget_yuan"]), cash, float(order["price"]),
+                classify_security(bars[-1].code).kind, ExecutionConfig(strict=True),
+            )
     return {
         "signal_day": signal_day,
         "target_day": target_day,
@@ -542,6 +555,7 @@ def settle_q004_session(
     meta: SecurityMeta,
     exec_cfg: ExecutionConfig = ExecutionConfig(strict=True),
     seed_cash: float = STANDARD_BENCHMARK_CASH,
+    recorded_plan: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Settle one session for Q004 strictly matching `compute_q004_plan` with zero lookahead."""
     qmeta = _extract_q004_meta(extra_meta)
@@ -574,8 +588,8 @@ def settle_q004_session(
     fills: list[dict[str, object]] = []
     unfilled_reasons: list[str] = []
 
-    orders = ev["orders"]
-    assert isinstance(orders, list)
+    assert isinstance(ev["orders"], list)
+    orders = witnessed_orders(target_bar.code, ev["orders"], recorded_plan, prev_c)
     for od in orders:
         act = str(od["action"])
         if act == "open_sell":
@@ -648,13 +662,12 @@ def settle_q004_session(
             if fp is None:
                 unfilled_reasons.append(f"{day}:限价买@{limit_p:.{decimals}f}未成交")
                 continue
-            lots = _affordable_lots(budget, new_cash, fp, kind, exec_cfg)
-            if lots <= 0:
-                unfilled_reasons.append(f"{day}:限价买@{limit_p:.{decimals}f}成交价下现金不足1手")
-                continue
-            qty = lots * 100
+            qty = int(od["shares"])
             amt = qty * fp
             fee = calc_trade_fee(amt, "buy", kind, exec_cfg)
+            if qty <= 0 or amt > budget + 1e-6 or amt + fee > new_cash + 1e-9:
+                unfilled_reasons.append(f"{day}:限价买预挂数量不足一手或资金不足，撤单")
+                continue
             new_cash -= amt + fee
             tr_kind = str(od["tranche_kind"])
             tier_id = int(od["tier"])
@@ -753,6 +766,10 @@ def _extract_q005_meta(extra: Mapping[str, object]) -> dict[str, object]:
     return base
 
 
+class RotationDataGap(ValueError):
+    """A common window cannot be established for the entire rotation pool."""
+
+
 def rank_q005_candidates(
     bars_by_code: Mapping[str, Sequence[OhlcvBar]],
     codes: Sequence[str],
@@ -761,19 +778,29 @@ def rank_q005_candidates(
 ) -> dict[str, object]:
     """Compute strictly backward-looking 20d return ranking across all candidate ETFs vs 510300."""
     if benchmark_code not in bars_by_code:
-        raise ValueError(f"Q005 缺少基准标的 {benchmark_code} 行情，整组等待")
+        raise RotationDataGap(f"Q005 缺少基准标的 {benchmark_code} 行情，整组等待")
     bench_bars = bars_by_code[benchmark_code]
     if len(bench_bars) < WARMUP_BARS + 1:
-        raise ValueError(f"Q005 基准 {benchmark_code} 历史不足 {WARMUP_BARS + 1} 根")
+        raise RotationDataGap(f"Q005 基准 {benchmark_code} 历史不足 {WARMUP_BARS + 1} 根")
     signal_day = bench_bars[-1].timestamp
+    calendar = [signal_day]
+    for _ in range(WARMUP_BARS):
+        calendar.append(previous_official_session(calendar[-1]))
+    calendar.reverse()
+    if next_official_session(calendar[-2]) != signal_day:
+        raise RotationDataGap(f"Q005 信号日 {signal_day} 不是交易日")
+    for code in sorted(set(codes) | {benchmark_code}):
+        sample = bars_by_code.get(code, ())[-len(calendar):]
+        if [b.timestamp for b in sample] != calendar or any(
+            not math.isfinite(b.close) or b.close <= 0 for b in sample
+        ):
+            raise RotationDataGap(f"Q005 {code} 截至 {signal_day} 的交易日或收盘价不完整，整组等待")
     bench_ret20 = bench_bars[-1].close / bench_bars[-1 - Q005_LOOKBACK_RETURN].close - 1.0
 
     candidates = sorted(c for c in set(codes) if c != benchmark_code)
     scored: list[dict[str, object]] = []
     for code in candidates:
-        bars = bars_by_code.get(code)
-        if not bars or len(bars) < WARMUP_BARS + 1 or bars[-1].timestamp != signal_day:
-            raise ValueError(f"Q005 缺少候选标的 {code} 在 {signal_day} 的完整行情，整组等待")
+        bars = bars_by_code[code]
         close_now = bars[-1].close
         close_prev20 = bars[-1 - Q005_LOOKBACK_RETURN].close
         ret20 = close_now / close_prev20 - 1.0
@@ -882,6 +909,7 @@ def compute_q005_plans(
                             {
                                 "action": "open_buy",
                                 "budget_yuan": round(cash, 2),
+                                "shares": opening_buy_shares(cash, prev_c, classify_security(code)),
                                 "rank": rank_pos,
                                 "reason": f"动量周频入选#{rank_pos}(20日{ret20_pct:+.1f}% vs 300 {bench_pct:+.1f}%)",
                             }
@@ -967,6 +995,7 @@ def settle_q005_sessions(
     exec_cfg: ExecutionConfig = ExecutionConfig(strict=True),
     benchmark_code: str = Q005_BENCHMARK_CODE,
     suspended_codes: frozenset[str] = frozenset(),
+    recorded_plans: Mapping[str, Mapping[str, object]] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Settle one session across all 5 Q005 slots: exits execute FIRST, entries respect <=2-slot cap."""
     target_day = next(iter(target_bars_by_code.values())).timestamp
@@ -980,6 +1009,12 @@ def settle_q005_sessions(
         decimals_by_code=decimals_by_code,
         benchmark_code=benchmark_code,
     )
+    for code, plan in plans.items():
+        assert isinstance(plan["orders"], list)
+        plan["orders"] = witnessed_orders(
+            code, plan["orders"], recorded_plans[code] if recorded_plans is not None else None,
+            float(plan["signal_close"]),
+        )
     ranking = rank_q005_candidates(bars_before_by_code, codes, benchmark_code=benchmark_code)
     rebalance_today = is_week_last_session(str(ranking["signal_day"]))
     by_code_rank = ranking["by_code"]
@@ -1075,13 +1110,12 @@ def settle_q005_sessions(
         if fp is None:
             w["unfilled_events"].append(f"{target_day}:新买单涨停未成交，当日取消等下次调仓")  # type: ignore[union-attr]
             continue
-        lots = _affordable_lots(float(w["cash"]), float(w["cash"]), fp, meta.kind, exec_cfg)
-        if lots <= 0:
-            w["unfilled_events"].append(f"{target_day}:本格现金不足1手，取消新买单")  # type: ignore[union-attr]
-            continue
-        qty = lots * 100
+        qty = int(od["shares"])
         amt = qty * fp
         fee = calc_trade_fee(amt, "buy", meta.kind, exec_cfg)
+        if qty <= 0 or amt + fee > float(w["cash"]) + 1e-9:
+            w["unfilled_events"].append(f"{target_day}:预挂数量不足一手或现金不足，整单取消")  # type: ignore[union-attr]
+            continue
         w["cash"] = float(w["cash"]) - (amt + fee)
         w["core_shares"] = qty
         w["core_cost_yuan"] = amt + fee

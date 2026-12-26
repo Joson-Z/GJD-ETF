@@ -3,9 +3,12 @@ Description=Guanchao weekday paper forward validation timer (evening 21:10-23:10
 
 [Timer]
 # Evening primary run and bounded 10-minute retries through 23:10 Asia/Shanghai
-OnCalendar=Mon..Fri *-*-* 21:10,21:20,21:30,21:40,21:50,22:00,22:10,22:20,22:30,22:40,22:50,23:00,23:10 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 21:10,20,30,40,50:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 22:00,10,20,30,40,50:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 23:00,10:00 Asia/Shanghai
 # Next-morning remediation checks before 09:10 manual escalation cutoff (strictly prior to 09:30 open)
-OnCalendar=Mon..Fri *-*-* 08:45,09:05,09:10 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 08:45:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 09:05,10:00 Asia/Shanghai
 AccuracySec=10s
 Persistent=true
 

@@ -369,7 +369,7 @@ class PaperForwardIntegrityTests(unittest.TestCase):
         self.assertTrue(any("510300" in k for k in rep_swap.missing_keys))
         self.assertTrue(any("510500" in k for k in rep_swap.extra_keys))
 
-        # Case C: Cross-version conflict (legacy v1/v2 backup DB run with v2/v3 live code)
+        # Case C: A legacy v1/v2 backup must not resume with the current rules.
         backup_src = pathlib.Path(r"d:\GJD-ETF\data\paper-forward-backups\2026-12-24\paper_forward.sqlite")
         if backup_src.is_file():
             iso = self.tmp / "legacy_backup.sqlite"
@@ -610,7 +610,7 @@ class PaperForwardIntegrityTests(unittest.TestCase):
                 """INSERT INTO forward_plans VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     f"{self.d_t2}:Q003_NAIVE_MA40_CAP:588170",
-                    self.d_t1, self.d_t2, "Q003_NAIVE_MA40_CAP", 2, "588170",
+                    self.d_t1, self.d_t2, "Q003_NAIVE_MA40_CAP", pf.NAIVE_RULE_VERSION, "588170",
                     self.hashes["protocol_sha256"], 1.0, 1.0, 1.0, 0.02, 0, "x", 0,
                     "[]", "future", "deadbeef", "2026-12-25T20:00:00+08:00",
                 ),
@@ -624,6 +624,227 @@ class PaperForwardIntegrityTests(unittest.TestCase):
         self.assertEqual(rep_fut.exit_code, EXIT_WAITING)
         self.assertEqual(rep_fut.settled_count, 0)
         self.assertEqual(len(rep_fut.missing_keys), 3)
+
+    def test_09_rerun_rechecks_existing_settlement_and_its_source_plan(self) -> None:
+        cases = (
+            ("forward_settlements", "protocol_sha256", "settlement_protocol_mismatch"),
+            ("forward_settlements", "signal_day", "settlement_signal_day_mismatch"),
+            ("forward_settlements", "day_fees", "settlement_conservation_error"),
+            ("forward_plans", "plan_digest", "plan_digest_mismatch"),
+        )
+        for table, column, issue in cases:
+            with self.subTest(column=column):
+                ledger = self.tmp / f"{column}.sqlite"
+                bars, ctx = self._init_ledger(ledger)
+                opts = dict(fetch=False, bars_override=bars, policy_ctx_override=ctx)
+                rep = pf.run_daily_cycle(
+                    ledger, self.res_db, now=datetime(2026, 12, 25, 21, 10, tzinfo=TZ), **opts,
+                )
+                self.assertEqual(rep.status, "complete")
+                with closing(sqlite3.connect(ledger)) as db, db:
+                    db.execute(f"DROP TRIGGER lock_{table}_UPDATE")
+                    db.execute(
+                        f"UPDATE {table} SET {column}=? WHERE target_day=? "
+                        "AND code='588170' AND strategy_id='Q003_NAIVE_MA40_CAP'",
+                        (999 if column == "day_fees" else "invalid", self.d_t1),
+                    )
+                for daily in (True, False):
+                    rep = pf.run_daily_cycle(
+                        ledger, self.res_db, now=datetime(2026, 12, 25, 21, 20, tzinfo=TZ),
+                        do_settle=daily, do_plan=daily, **opts,
+                    )
+                    self.assertEqual((rep.status, rep.exit_code), ("blocked", EXIT_BLOCKED))
+                    self.assertEqual(rep.latest_complete_day, self.d_init)
+                    self.assertIn(issue, [i["code"] for i in rep.issues])
+                    if table == "forward_settlements":
+                        self.assertEqual(rep.settled_count, 14)
+                        self.assertEqual(len(rep.missing_keys), 1)
+                        self.assertIn("588170", rep.missing_keys[0])
+
+    def test_10_missing_historical_session_cannot_be_skipped_or_recreated(self) -> None:
+        ledger = self.tmp / "gap.sqlite"
+        bars, ctx = self._init_ledger(ledger)
+        opts = dict(fetch=False, bars_override=bars, policy_ctx_override=ctx)
+        for day in (25, 28):
+            rep = pf.run_daily_cycle(
+                ledger, self.res_db, now=datetime(2026, 12, day, 21, 10, tzinfo=TZ), **opts,
+            )
+            self.assertEqual(rep.status, "complete")
+        with closing(sqlite3.connect(ledger)) as db, db:
+            db.execute("DROP TRIGGER lock_forward_settlements_DELETE")
+            db.execute("DROP TRIGGER lock_forward_states_DELETE")
+            db.execute("DELETE FROM forward_settlements WHERE target_day=?", (self.d_t1,))
+            db.execute("DELETE FROM forward_states WHERE as_of_day=?", (self.d_t1,))
+        for daily, through_day in ((False, None), (True, None), (True, self.d_t1)):
+            rep = pf.run_daily_cycle(
+                ledger, self.res_db, now=datetime(2026, 12, 28, 21, 20, tzinfo=TZ),
+                do_settle=daily, do_plan=daily, through_day=through_day, **opts,
+            )
+            self.assertEqual((rep.status, rep.exit_code), ("blocked", EXIT_BLOCKED))
+            self.assertEqual((rep.due_day, rep.latest_complete_day), (self.d_t1, self.d_init))
+            self.assertEqual((rep.settled_count, len(rep.missing_keys)), (0, 15))
+            self.assertIn("settlement_day_gap", [i["code"] for i in rep.issues])
+        with closing(sqlite3.connect(ledger)) as db:
+            self.assertEqual(db.execute("SELECT DISTINCT target_day FROM forward_settlements").fetchall(), [(self.d_t2,)])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM forward_states WHERE as_of_day=?", (self.d_t1,)).fetchone()[0], 0)
+
+    def test_11_settle_only_succeeds_but_reconcile_requires_next_plan(self) -> None:
+        ledger = self.tmp / "settle.sqlite"
+        bars, ctx = self._init_ledger(ledger)
+        opts = dict(fetch=False, bars_override=bars, policy_ctx_override=ctx)
+        rep = pf.run_daily_cycle(
+            ledger, self.res_db, now=datetime(2026, 12, 25, 21, 10, tzinfo=TZ),
+            do_plan=False, **opts,
+        )
+        self.assertEqual((rep.exit_code, rep.settled_count, rep.next_plan_actual), (EXIT_COMPLETE, 15, 0))
+        for now, status, exit_code in (
+            (datetime(2026, 12, 25, 21, 20, tzinfo=TZ), "waiting", EXIT_WAITING),
+            (datetime(2026, 12, 28, 9, 35, tzinfo=TZ), "blocked", EXIT_BLOCKED),
+        ):
+            rep = pf.run_daily_cycle(
+                ledger, self.res_db, now=now, do_settle=False, do_plan=False, **opts,
+            )
+            self.assertEqual((rep.status, rep.exit_code), (status, exit_code))
+            self.assertEqual((rep.settled_count, rep.next_plan_actual, rep.next_plan_expected), (15, 0, 15))
+            self.assertEqual(len(rep.missing_keys), 15)
+            self.assertTrue(rep.issues)
+            self.assertEqual(bool(rep.next_retry_at), status == "waiting")
+        with closing(sqlite3.connect(ledger)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM forward_plans WHERE target_day=?", (self.d_t2,)).fetchone()[0], 0)
+
+    def test_12_final_verification_rejects_invalid_generated_plan(self) -> None:
+        ledger = self.tmp / "plan.sqlite"
+        bars, ctx = self._init_ledger(ledger)
+        insert_plan = pf._insert_plan
+
+        def insert_invalid_protocol(db, plan, sid, ver, code, proto, stamp, *, plan_key):
+            insert_plan(db, plan, sid, ver, code, "invalid", stamp, plan_key=plan_key)
+
+        with mock.patch.object(pf, "_insert_plan", side_effect=insert_invalid_protocol):
+            rep = pf.run_daily_cycle(
+                ledger, self.res_db, fetch=False, bars_override=bars, policy_ctx_override=ctx,
+                now=datetime(2026, 12, 25, 21, 10, tzinfo=TZ),
+            )
+        self.assertEqual((rep.status, rep.exit_code), ("blocked", EXIT_BLOCKED))
+        self.assertIn("plan_protocol_mismatch", [i["code"] for i in rep.issues])
+        with closing(sqlite3.connect(ledger)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM forward_plans WHERE target_day=?", (self.d_t2,)).fetchone()[0], 0)
+
+    def test_13_suspension_survives_restart_and_preserves_q004_state_across_batches(self) -> None:
+        ledger = self.tmp / "suspended.sqlite"
+        pf.freeze_extension_rules_to_research_db(self.res_db)
+        bars, ctx = _make_bars_map(CODES, self.days, missing_bar=("588170", self.d_t1))
+        opts = dict(fetch=False, bars_override=bars, policy_ctx_override=ctx)
+        start = datetime(2026, 12, 23, 21, 10, tzinfo=TZ)
+        with redirect_stdout(io.StringIO()):
+            pf.cmd_init(ledger, self.res_db, CODES, now=start, **opts)
+            pf.cmd_init_comparison_batch(ledger, self.res_db, "cmp-susp", CODES, now=start, **opts)
+
+        def daily(day, **kwargs):
+            with mock.patch.object(pf, "build_market_snapshot", wraps=pf.build_market_snapshot) as spy:
+                reports = pf.run_all_batches(
+                    ledger, self.res_db, now=datetime(2026, 12, day, 21, 10, tzinfo=TZ), **kwargs, **opts,
+                )
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual([r.status for r in reports], ["complete", "complete"], [r.issues for r in reports])
+            self.assertEqual([r.settled_count for r in reports], [15, 25])
+            self.assertEqual([r.next_plan_actual for r in reports], [15, 25])
+            self.assertEqual(reports[0].snapshot_id, reports[1].snapshot_id)
+            return reports[0].snapshot_id
+
+        daily(24)
+        daily(25, suspended_by_day={self.d_t1: ["588170"]})
+        # A separate run after the weekend no longer receives the Friday suspension flag.
+        resumed = daily(28)
+        with closing(sqlite3.connect(ledger)) as db:
+            snapshot = db.execute("SELECT metadata_json FROM forward_market_snapshots WHERE snapshot_id=?", (resumed,)).fetchone()
+            self.assertEqual(json.loads(snapshot[0])["suspended"][self.d_t1], ["588170"])
+            rows = db.execute(
+                """SELECT as_of_day, s.strategy_id, extra_json, fill_count
+                   FROM forward_states s JOIN forward_settlements t ON t.settle_key=s.state_key
+                   WHERE s.code='588170' ORDER BY as_of_day"""
+            ).fetchall()
+        self.assertEqual(len(rows), 24)
+        metadata = {}
+        for day, sid, raw, fills in rows:
+            extra = json.loads(raw)
+            if day == self.d_t1:
+                self.assertEqual(extra["suspended_day"], day)
+                self.assertEqual(fills, 0)
+            else:
+                self.assertNotIn("suspended_day", extra)
+            if sid == "Q004_LEFT_D_BATCH":
+                metadata[day] = extra["q004"]
+        self.assertEqual(metadata[self.d_t1], metadata[self.d_init])
+
+    def test_14_single_batch_suspension_cannot_cover_an_unconfirmed_gap(self) -> None:
+        ledger = self.tmp / "single-susp.sqlite"
+        bars, ctx = self._init_ledger(ledger)
+        bars["588170"] = [b for b in bars["588170"] if b.timestamp != self.d_t1]
+        opts = dict(fetch=False, bars_override=bars, policy_ctx_override=ctx)
+        rep = pf.run_daily_cycle(
+            ledger, self.res_db, now=datetime(2026, 12, 25, 21, 10, tzinfo=TZ),
+            suspended_by_day={self.d_t1: ["588170"]}, **opts,
+        )
+        self.assertEqual(rep.status, "complete")
+        prior = bars["512480"]
+        bars["512480"] = [b for b in prior if b.timestamp != self.d_t1]
+        rep = pf.run_daily_cycle(
+            ledger, self.res_db, now=datetime(2026, 12, 28, 21, 10, tzinfo=TZ), **opts,
+        )
+        self.assertEqual(rep.status, "waiting")
+        self.assertEqual(len(rep.missing_keys), 3)
+        self.assertTrue(all("512480" in key for key in rep.missing_keys))
+        bars["512480"] = prior
+        rep = pf.run_daily_cycle(
+            ledger, self.res_db, now=datetime(2026, 12, 28, 21, 20, tzinfo=TZ), **opts,
+        )
+        self.assertEqual((rep.status, rep.next_plan_actual), ("complete", 15))
+
+    def test_15_init_rejects_missing_lagged_shares_before_first_plan(self) -> None:
+        ledger = self.tmp / "init-shares.sqlite"
+        with closing(sqlite3.connect(ledger)) as db, db:
+            pf.init_ledger_schema(db)
+        pf.freeze_extension_rules_to_research_db(self.res_db)
+        bars, ctx = _make_bars_map(CODES, self.days)
+        incomplete, ctx_incomplete = _make_bars_map(CODES, self.days, missing_shares_day=self.days[-4])
+        for command, args in ((pf.cmd_init, (CODES,)), (pf.cmd_init_comparison_batch, ("cmp-init", CODES))):
+            for missing, prices, policy in (("ETF", incomplete, ctx), ("宽基", bars, ctx_incomplete)):
+                with self.subTest(command=command.__name__, missing=missing):
+                    with self.assertRaisesRegex(RuntimeError, "滞后"):
+                        command(
+                            ledger, self.res_db, *args, fetch=False, bars_override=prices, policy_ctx_override=policy,
+                            now=datetime(2026, 12, 24, 21, 10, tzinfo=TZ),
+                        )
+                    with closing(sqlite3.connect(ledger)) as db:
+                        for table in ("forward_runs", "forward_batches", "forward_states", "forward_plans"):
+                            self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+        # The MA40-only comparison batch does not depend on the lagged share feed.
+        rc = pf.cmd_init_comparison_batch(
+            ledger, self.res_db, "cmp-ma", CODES, rules=(pf.FROZEN_RULES[0],),
+            fetch=False, bars_override=incomplete, policy_ctx_override=ctx_incomplete,
+            now=datetime(2026, 12, 24, 21, 10, tzinfo=TZ),
+        )
+        self.assertEqual(rc, EXIT_COMPLETE)
+
+    def test_16_confirmed_freeze_requires_prior_close_and_must_not_trade(self) -> None:
+        bars, ctx = _make_bars_map(CODES, self.days)
+        code = "588170"
+        opts = dict(
+            as_of_day=self.d_t2, now=datetime(2026, 12, 28, 21, 10, tzinfo=TZ),
+            suspended_by_day={self.d_t1: [code], self.d_t2: [code]},
+            policy_ctx_override=ctx, fetch=False,
+        )
+        with self.assertRaisesRegex(ValueError, "停牌"):
+            pf.build_market_snapshot([code], bars_override=bars, **opts)
+        prior = bars[code][:-2]
+        snap = pf.build_market_snapshot([code], bars_override={code: prior}, **opts)
+        self.assertEqual(snap.shares_cutoff_day, self.d_init)
+        for day, frozen in zip((self.d_t1, self.d_t2), snap.bars_by_code[code][-2:]):
+            self.assertEqual((frozen.timestamp, frozen.close, frozen.volume), (day, prior[-1].close, 0))
+            self.assertIsNone(snap.bar_for(code, day))
+        gap = pf.build_market_snapshot([code], bars_override={code: prior[:-1]}, **opts)
+        self.assertEqual(gap.bars_by_code[code], tuple(prior[:-1]))
 
 
 if __name__ == "__main__":

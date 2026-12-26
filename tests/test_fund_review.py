@@ -187,6 +187,42 @@ class FundReviewTests(unittest.TestCase):
         self.assertEqual(signals["025500"].label, "破位控险复核")
         self.assertEqual(signals["016708"].label, "人工核对")
 
+    @patch.object(review, "QQBot")
+    @patch.object(review, "fetch")
+    def test_bad_first_row_never_blocks_healthy_notification_or_leaks_raw_values(self, fetch, bot):
+        data = bundle(RISK)
+        del data["011840"][0]["DWJZ"]
+        data["014320"][0]["DWJZ"] = "invalid-nav"
+        data["016708"][0]["JZZZL"] = "invalid-change"
+        fetch.side_effect = data.__getitem__
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+            "os.environ", MONITOR_MODE="push", PUSH_CHANNEL="qq", FUND_REVIEW_PUSH_MODE="push",
+            MONITOR_DB=folder + "/monitor.sqlite",
+        ):
+            self.assertEqual(review.run(datetime(2026, 12, 23, 21), DAY), "accepted")
+        bot.from_env.return_value.send.assert_called_once()
+        _, body = bot.from_env.return_value.send.call_args.args
+        self.assertIn("025500｜破位控险复核", body)
+        for code in ("011840", "014320", "016708"):
+            self.assertIn(f"{code}：人工核对", body)
+        self.assertNotIn("invalid-", body)
+
+    @patch.object(review, "QQBot")
+    @patch.object(review, "fetch")
+    def test_quiet_preview_hides_missing_and_invalid_first_row_values(self, fetch, bot):
+        data = bundle()
+        del data["011840"][0]["DWJZ"]
+        del data["014320"][0]["JZZZL"]
+        data["016708"][0]["DWJZ"] = "NaN"
+        fetch.side_effect = data.__getitem__
+        preview = review.run(datetime(2026, 12, 23, 21))
+        self.assertIn("无新增触发", preview)
+        self.assertIn("025500：100（0.00%）｜观察不动", preview)
+        for code in ("011840", "014320", "016708"):
+            self.assertIn(f"{code}：人工核对", preview)
+        self.assertNotIn("NaN", preview)
+        bot.from_env.assert_not_called()
+
     def test_all_funds_invalid_still_fails_closed(self):
         bad_all = bundle()
         for code in review.FUNDS:

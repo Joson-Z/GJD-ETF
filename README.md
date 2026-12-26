@@ -70,6 +70,24 @@ docker compose run --rm monitor retry-wechat --date 2026-11-27 --slot 15:00
 
 云端专用脚本目录为 `~/.local/share/guanchao-fund-review`，使用现有 monitor 容器的依赖及 QQ 绑定。更新时需单独核对脚本与仓库版本。查看 `last-status` 了解最近一次运行结果。停用时只移除部署用户 crontab 中含 `guanchao-fund-review/run.sh` 的专用行，保留去重库、原简报和行情预警。
 
+### 纸面前瞻的版本切换与核验
+
+修订版使用 Q003 v3、Q001/Q002 v4、Q004/Q005 v2。旧版 Q003 v2、Q001/Q002 v3 曾对应两套源码摘要，不能仅凭版本号判断是否兼容。新版本保留原研究库的旧定义，只追加新版本。已运行的旧台账继续留给对应旧代码，在独立目录建立新台账，从新的信号日开始记录，不延续或拼接旧批次的排名。
+
+以下命令用于隔离环境。先准备可写的独立目录、研究库副本和只读历史库，核对四项路径及信号日。示例中 `pf-new` 是新建的运行目录。冻结命令只写所指研究库，不采集行情。初始化须在下一交易日 09:25 前完成，首次计划也要满足滞后份额和交易日历要求。
+
+```bash
+python -m tools.paper_forward freeze-core --research pf-new/research.sqlite
+python -m tools.paper_forward freeze-extensions --research pf-new/research.sqlite
+python -m tools.paper_forward init --ledger pf-new/paper_forward.sqlite --research pf-new/research.sqlite --history-db data/history.sqlite --no-fetch
+python -m tools.paper_forward init-batch --batch-id cmp-v2 --ledger pf-new/paper_forward.sqlite --research pf-new/research.sqlite --history-db data/history.sqlite --no-fetch
+```
+
+- `daily` 处理同一快照下的所有批次，最后统一发布一次。主卡保留三策略，默认榜显示同日起跑的五策略。任一批次阻断或等待都会在页面标出，缺沪深 300 全收益指数的窗口不排正式名次。
+- 只撮合已留存且通过复核的订单。历史修订导致订单变化时阻断，开盘退出先于盘中止损。Q004 按限价确定买入份数，Q005 和买入持有基准按信号日收盘价加一档滑点确定整手数。无法足额支付时整单取消。Q005 要求基准和候选池均覆盖连续的 41 个交易日。
+- `settle` 只负责结算。用 `reconcile` 核对当日结算和次日计划，不补写订单。等待数据返回 75，阻断返回 78。保留原始台账，先核对错误键和源数据，禁止改写原订单。
+- `watchdog --published-json` 直接核对站点文件，`--json-out` 指向待发布文件。运行脚本需要 Bash、Docker、flock 和站点发布权限。部署前用 `systemd-analyze verify` 检查两个 timer，另用 `bash -n deploy/run_paper_forward.sh` 验证换行与语法。备份工具在本地恢复校验成功后才替换当日备份。
+
 ### QQ 单聊
 
 在 `.env` 设 `PUSH_CHANNEL=qq`，填写 QQ 开放平台的 `QQ_APP_ID` 和 `QQ_APP_SECRET`。在 QQ 打开或扫码添加自己的机器人，允许它主动发送。配对时生成一次性绑定码，等监听命令显示已连接，再把码单独发给该机器人的 QQ 单聊。完成后运行主动发送测试。[QQ 单聊消息文档](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)

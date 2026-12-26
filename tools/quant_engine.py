@@ -62,6 +62,10 @@ from tools.splits import (
 ROOT = Path(__file__).resolve().parents[1]
 STANDARD_BENCHMARK_CASH = 10_000.0
 WARMUP_BARS = 40
+# The previous v2/v3 numbers were used for two different source digests.
+# Keep both historical ledgers immutable and start the corrected run separately.
+NAIVE_RULE_VERSION = 3
+TREND_RULE_VERSION = 4
 MC_TRIALS = 250  # 250 trials avoids colliding with round share counts in N5 integer scan
 
 # All strategy constants centralized in a single frozen dictionary for N4 full-protocol hashing
@@ -176,10 +180,10 @@ def freeze_protocol_to_research_db(
     db_path: Path | None = None,
     *,
     naive_id: str = "Q003_NAIVE_MA40_CAP",
-    naive_version: int = 2,
+    naive_version: int = NAIVE_RULE_VERSION,
     rule_id: str = "Q001_TREND_CAP_SHIELD",
     shadow_id: str = "Q002_TREND_CAP_HUNTER_SHADOW",
-    version: int = 3,
+    version: int = TREND_RULE_VERSION,
 ) -> dict[str, object]:
     """Persist frozen strategy source SHA-256 + full parameter JSON into `research.sqlite` `rules` table (N4 / 12.3)."""
     target = db_path or (ROOT / "data/research.sqlite")

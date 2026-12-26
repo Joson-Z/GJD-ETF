@@ -8,7 +8,7 @@ from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation
 from pathlib import Path
 from statistics import mean
 
@@ -104,14 +104,18 @@ def extract(rows, today):
 def _evaluate_one(rows, today):
     if not rows:
         return None, Review("数据未到", "当日净值未公布或抓取失败，须人工核对。")
+    if not isinstance(rows[0], dict):
+        return None, Review("人工核对", "无效净值或日期，该标的不参与触发。")
     first_day = str(rows[0].get("FSRQ", ""))
     if first_day != str(today):
         return None, Review("数据未到", "当日净值尚未公布，须人工核对。")
     try:
         days, values = extract(rows, today)
+        result = classify(values)
     except ValueError as err:
         return None, Review("人工核对", f"{err}，该标的不参与触发。")
-    result = classify(values)
+    except DecimalException:
+        return None, Review("人工核对", "净值计算异常，该标的不参与触发。")
     if result.label == "反弹减仓窗口" and rows[0].get("SHZT") != "开放赎回":
         result = Review("观察不动", "暂停赎回，次日先核对赎回状态，严禁补仓。")
     elif result.label == "破位控险复核" and rows[0].get("SHZT") != "开放赎回":
@@ -222,15 +226,16 @@ def fetch(code, pages=3):
     return rows_out
 
 
+def _format_valid_nav(row):
+    return f"{row['DWJZ']}（{row['JZZZL']}%）"
+
+
 def _format_row_line(code, name, rows, signal, day):
+    if signal.label == "人工核对":
+        return f"- {name} {code}：人工核对（{signal.reason}）"
     if signal.label == "数据未到" or not rows or str(rows[0].get("FSRQ", "")) != str(day):
         return f"- {name} {code}：数据未到（须人工核对）"
-    value = rows[0]["DWJZ"]
-    chg = rows[0].get("JZZZL", "")
-    chg_str = f"（{chg}%）" if chg != "" else ""
-    if signal.label == "人工核对":
-        return f"- {name} {code}：{value}{chg_str}｜人工核对（{signal.reason}）"
-    return f"- {name} {code}：{value}{chg_str}｜{signal.label}"
+    return f"- {name} {code}：{_format_valid_nav(rows[0])}｜{signal.label}"
 
 
 def format_snapshot(data, day, current=None):
@@ -253,16 +258,13 @@ def review(data, day):
         rows = data.get(code)
         if signal.label == "数据未到":
             has_missing = True
+        if signal.label in NON_TRIGGER_LABELS:
+            others.append(_format_row_line(code, name, rows, signal, day))
+            continue
         prev_sig = _previous_signal_for(rows, day)
-        value = rows[0]["DWJZ"] if rows and str(rows[0].get("FSRQ", "")) == str(day) else ""
-        chg = rows[0].get("JZZZL", "") if rows and str(rows[0].get("FSRQ", "")) == str(day) else ""
-        chg_str = f"（{chg}%）" if chg != "" else ""
-        if (
-            signal.label not in NON_TRIGGER_LABELS
-            and prev_sig is not None
-            and signal.label != prev_sig.label
-        ):
-            triggered.append(f"【提示】{name} {code}｜{signal.label}\n单位净值 {value}{chg_str}。{signal.reason}")
+        nav = _format_valid_nav(rows[0])
+        if prev_sig is not None and signal.label != prev_sig.label:
+            triggered.append(f"【提示】{name} {code}｜{signal.label}\n单位净值 {nav}。{signal.reason}")
         elif signal.label == "反弹减仓窗口" and prev_sig is not None and prev_sig.label == "反弹减仓窗口":
             streak, truncated = _rebound_streak(rows, day)
             new_high = _is_strict_10d_high(rows)
@@ -273,7 +275,7 @@ def review(data, day):
                     extra = f"{streak_note}且创近10日净值新高。{signal.reason}"
                 else:
                     extra = f"已连续第{streak}个交易日处于反弹减仓窗口，若尚未完成分批退出可核对次日计划。{signal.reason}"
-                triggered.append(f"【续窗提示】{name} {code}｜{signal.label}\n单位净值 {value}{chg_str}。{extra}")
+                triggered.append(f"【续窗提示】{name} {code}｜{signal.label}\n单位净值 {nav}。{extra}")
             else:
                 others.append(_format_row_line(code, name, rows, signal, day))
         else:
@@ -374,14 +376,15 @@ def run(now, start=None):
         # Align rows to chosen preview day when some funds have already published a newer day
         aligned = {}
         for code, rows in data.items():
-            idx = next((i for i, r in enumerate(rows) if str(r.get("FSRQ", "")) == str(day)), None)
+            idx = next((i for i, r in enumerate(rows) if isinstance(r, dict) and str(r.get("FSRQ", "")) == str(day)), None)
             aligned[code] = rows[idx:] if idx is not None else rows
         msg = review(aligned, day)
         if msg:
             return f"preview {day}\n{msg}"
         return f"preview {day}\n无新增触发（不推送）\n{format_snapshot(aligned, day)}"
 
-    ready = [code for code, rows in data.items() if rows and str(rows[0].get("FSRQ", "")) == str(day)]
+    ready = [code for code, rows in data.items() if rows and isinstance(rows[0], dict)
+             and str(rows[0].get("FSRQ", "")) == str(day)]
     if not ready:
         return "waiting"
     if len(ready) < len(FUNDS) and not is_final_window:

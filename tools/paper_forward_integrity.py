@@ -311,6 +311,9 @@ class MarketSnapshot:
     suspended_by_day: dict[str, frozenset[str]]
 
     def bar_for(self, code: str, day: str) -> tuple[tuple[OhlcvBar, ...], OhlcvBar] | None:
+        # A frozen close belongs in history for later signals, never in a matching window.
+        if self.is_confirmed_suspended(code, day):
+            return None
         bars = self.bars_by_code.get(code)
         if not bars:
             return None

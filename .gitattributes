@@ -1,0 +1,3 @@
+# These files are uploaded from Windows worktrees and executed on Linux.
+/deploy/*.sh text eol=lf
+/deploy/guanchao-paper-forward*.timer text eol=lf

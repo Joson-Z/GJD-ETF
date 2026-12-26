@@ -526,7 +526,7 @@ function renderLeaderboardCard(isStale,dueInfo){
  const wins=lb.windows||{};
  if(!wins[pfWin])pfWin=lb.default_window||'since_start';
  const w=wins[pfWin]||{};
- const isFrozen=Boolean(lb.frozen||w.frozen||isStale);
+ const isFrozen=Boolean((w.frozen??lb.frozen)||isStale);
  const isObs=Boolean(w.is_observation??lb.is_observation);
  const badge=isFrozen?'<span class="pill warn">榜单冻结</span>':isObs?'<span class="pill muted">观察榜</span>':'<span class="pill">正式前瞻</span>';
  const winLabels=[['since_start','起跑以来'],['20d','近20日'],['60d','近60日'],['120d','近120日']];

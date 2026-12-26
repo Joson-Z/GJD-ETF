@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing, redirect_stdout
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -95,9 +96,11 @@ class Q004LeftDBatchTests(unittest.TestCase):
         res1 = settle_q004_session(
             cash=10_000.0, tranches=(), used_tiers=(), positive_wins=(),
             extra_meta={"q004": qmeta}, bars_before=bars, target_bar=bar_gap,
-            meta=self.meta, exec_cfg=self.cfg,
+            meta=self.meta, exec_cfg=self.cfg, recorded_plan=plan1,
         )
         self.assertEqual(len(res1["fills"]), 1)
+        self.assertEqual(plan1["orders"][0]["shares"], 2100)
+        self.assertEqual(res1["fills"][0]["shares"], plan1["orders"][0]["shares"])
         self.assertEqual(res1["used_tiers"], (0,))
         self.assertEqual(res1["q004_meta"]["ref_high_locked"], 1.0)
         self.assertEqual(res1["q004_meta"]["last_buy_day"], self.days[42])
@@ -219,6 +222,39 @@ class Q004LeftDBatchTests(unittest.TestCase):
 
 
 class Q005MomentumRotationTests(unittest.TestCase):
+    def test_rotation_requires_the_same_official_dates_even_if_every_code_has_a_gap(self):
+        days = _sessions_ending("2026-12-25", 55)
+        bars = {code: _warmup_flat_bars(code, days) for code in CODES}
+        for i, price in ((-22, .99), (-21, 1.05), (-1, 1.04)):
+            bars["588170"][i] = _bar("588170", days[i], price, price, price, price)
+        self.assertEqual(rank_q005_candidates(bars, CODES)["selected"], [])
+        bars["588170"].pop(-10)
+        with self.assertRaisesRegex(ValueError, "588170"):
+            rank_q005_candidates(bars, CODES)
+        for c in CODES[1:]:
+            bars[c].pop(-10)
+        with self.assertRaisesRegex(ValueError, "整组等待"):
+            rank_q005_candidates(bars, CODES)
+
+    def test_opening_quantity_is_fixed_and_unaffordable_gap_cancels(self):
+        days = _sessions_ending("2026-12-25", 55)
+        bars = {code: _warmup_flat_bars(code, days) for code in CODES}
+        code, day = CODES[0], "2026-12-28"
+        bars[code][-1] = _bar(code, days[-1], 1.04, 1.04, 1.04, 1.04)
+        states = {c: {"cash": 10000., "core_shares": 0} for c in CODES}
+        base = dict(strategy_id="Q005_MOMENTUM_ROTATION", codes=CODES, states_by_code=states)
+        plans = compute_q005_plans(**base, bars_by_code=bars, target_day=day, decimals_by_code={c: 3 for c in CODES})
+        qty = plans[code]["orders"][0]["shares"]
+        self.assertGreater(qty, 0)
+        for price, expected in ((.98, qty), (1.03, qty), (1.07, 0)):
+            target = {c: _bar(c, day, price, price, price, price) for c in CODES}
+            result = settle_q005_sessions(
+                **base, bars_before_by_code=bars, target_bars_by_code=target,
+                metas_by_code={c: classify_security(c) for c in CODES}, recorded_plans=plans,
+            )
+            self.assertEqual(result[code]["core_shares"], expected)
+            self.assertGreaterEqual(result[code]["cash"], 0)
+
     def test_holiday_week_last_session_tie_break_all_weak_and_limit_down_cap_guard(self) -> None:
         # Holiday check: 2026-05-01 (Friday) is Labor Day holiday -> Thursday 2026-04-30 is week's last trading day!
         self.assertTrue(is_week_last_session("2026-04-30"))
@@ -293,7 +329,116 @@ class Q005MomentumRotationTests(unittest.TestCase):
         self.assertEqual(occupied, 2)
 
 
+class WitnessedPlanTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ledger = pathlib.Path(tmp.name) / "ledger.sqlite"
+        self.research = pathlib.Path(tmp.name) / "research.sqlite"
+        _make_full_research_db(self.research)
+        self.days = _sessions_ending("2026-12-25", 55)
+        self.next_day = "2026-12-28"
+        self.bars = {c: _warmup_flat_bars(c, self.days) for c in CODES}
+        self.ctx = ASharePolicyContext((), (), frozenset(self.days + [self.next_day]))
+
+    def start(self):
+        pf.cmd_init_comparison_batch(
+            self.ledger, self.research, "cmp-test", CODES, fetch=False,
+            now=datetime(2026, 12, 25, 21, 10, tzinfo=TZ),
+            bars_override=self.bars, policy_ctx_override=self.ctx,
+        )
+        for code in CODES:
+            self.bars[code].append(_bar(code, self.next_day, .98, 1., .95, .99))
+
+    def run_day(self):
+        return pf.run_daily_cycle(
+            self.ledger, self.research, batch_id="cmp-test", fetch=False,
+            now=datetime(2026, 12, 28, 21, 10, tzinfo=TZ),
+            bars_override=self.bars, policy_ctx_override=self.ctx,
+        )
+
+    def check_drift(self, strategy):
+        report = self.run_day()
+        self.assertEqual((report.status, report.exit_code), ("blocked", 78))
+        self.assertTrue(any(i["code"] == "plan_drift" and strategy in i["key"] for i in report.issues), report.issues)
+        with closing(sqlite3.connect(self.ledger)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM forward_settlements").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM forward_plans").fetchone()[0], 25)
+
+    def test_revised_high_cannot_raise_yesterdays_limit(self):
+        self.start()
+        code = CODES[0]
+        bars = self.bars[code]
+        old = bars[-6]
+        bars[-6] = replace(old, high=1.08)
+        self.check_drift("Q004")
+        bars[-6] = old
+        self.assertEqual(self.run_day().settled_count, 25)
+        with closing(sqlite3.connect(self.ledger)) as db:
+            order, count = db.execute(
+                "SELECT orders_json,fill_count FROM forward_settlements JOIN forward_plans "
+                "ON plan_key=settle_key WHERE forward_plans.strategy_id LIKE 'Q004%' AND forward_plans.code=?",
+                (code,),
+            ).fetchone()
+        self.assertEqual((json.loads(order)[0]["price"], count), (.92, 0))
+
+    def test_policy_backfill_cannot_resize_legacy_order(self):
+        self.bars[CODES[0]][-1] = _bar(CODES[0], self.days[-1], 1., 1.02, 1., 1.02)
+        self.start()
+        self.ctx = replace(self.ctx, hard_policy_days=(self.days[-1],))
+        self.check_drift("Q001")
+
+    def test_revision_cannot_change_rotation_candidate(self):
+        self.start()
+        bars = self.bars[CODES[0]]
+        bars[-22] = replace(bars[-22], low=.97, close=.97)
+        self.check_drift("Q005")
+
+    def test_rotation_calendar_gap_waits_atomically_then_recovers(self):
+        self.start()
+        bars = self.bars[CODES[0]]
+        missing = bars.pop(20)
+        report = self.run_day()
+        self.assertEqual((report.status, report.settled_count), ("waiting", 0))
+        self.assertEqual(sum(i["code"] == "rotation_data_gap" for i in report.issues), 5)
+        bars.insert(20, missing)
+        self.assertEqual(self.run_day().settled_count, 25)
+
+    def test_hunter_open_exit_precedes_intraday_stop(self):
+        self.start()
+        code = CODES[0]
+        with closing(sqlite3.connect(self.ledger)) as db:
+            state = pf._load_latest_state(db, "Q002_TREND_CAP_HUNTER_SHADOW", code,
+                                          batch=pf._load_active_batch(db, "cmp-test"))
+        state = replace(state, cash=2999.3, core_shares=7000, core_cost_yuan=7000.7,
+                        core_peak=1.3, core_buy_day=self.days[-2])
+        before = self.bars[code][:-1]
+        plan = pf.compute_next_day_plan(state, before, self.next_day, self.ctx, 3)
+        for low in (.99, .87):
+            bar = _bar(code, self.next_day, 1., 1.01, low, 1.)
+            _, fills, _ = pf.settle_one_session(state, before, bar, self.ctx, classify_security(code), recorded_plan=plan)
+            self.assertEqual([(f["shares"], f["price"]) for f in fills], [(7000, .999)])
+
+
 class MultiBatchZeroLookaheadAndIsolationTests(unittest.TestCase):
+    def test_upgraded_rules_append_without_overwriting_either_old_protocol(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "rules.sqlite"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE rules(id TEXT, version INTEGER, definition TEXT, PRIMARY KEY(id, version))")
+                before = [(sid, ver - 1, "historical") for sid, ver, _, _ in pf.ALL_REGISTERED_RULES]
+                db.executemany("INSERT INTO rules VALUES(?,?,?)", before)
+            with self.assertRaises(RuntimeError):
+                pf.verify_frozen_protocol(path)
+            with redirect_stdout(io.StringIO()):
+                for cmd in ("freeze-core", "freeze-extensions") * 2:
+                    self.assertEqual(pf.main([cmd, "--research", str(path)]), 0)
+            pf.verify_frozen_protocol(path)
+            verify_extension_protocol(path)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rules").fetchone()[0], 10)
+                self.assertCountEqual(db.execute("SELECT * FROM rules WHERE definition='historical'").fetchall(), before)
+
     def test_zero_lookahead_future_perturbation_and_40_unit_dual_batch_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = pathlib.Path(tmp)

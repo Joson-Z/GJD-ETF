@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 import sqlite3
 import tempfile
+import uuid
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -20,19 +22,18 @@ def sqlite_consistent_backup(src_db: Path, dst_db: Path) -> dict[str, object]:
     if not src_db.is_file():
         raise FileNotFoundError(f"源台账库不存在: {src_db}")
     dst_db.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = dst_db.with_suffix(dst_db.suffix + ".tmp")
-    if tmp_path.exists():
-        tmp_path.unlink()
-    try:
+    if dst_db.exists() and src_db.samefile(dst_db):
+        raise ValueError("备份不能覆盖源台账库")
+    # A private directory also contains any SQLite sidecars, on the destination filesystem.
+    with tempfile.TemporaryDirectory(dir=dst_db.parent, prefix=".pf-backup-") as tmp:
+        tmp_path = Path(tmp) / dst_db.name
         with closing(sqlite3.connect(src_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=30.0)) as src:
             with closing(sqlite3.connect(tmp_path)) as dst:
                 src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+        info = verify_backup_restore(tmp_path)
         tmp_path.replace(dst_db)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink()
-        raise
-    return verify_backup_restore(dst_db)
+        return info
 
 
 def verify_backup_restore(backup_db: Path) -> dict[str, object]:
@@ -55,7 +56,8 @@ def verify_backup_restore(backup_db: Path) -> dict[str, object]:
             rchk = str(rdb.execute("PRAGMA integrity_check").fetchone()[0])
             r_plans = int(rdb.execute("SELECT COUNT(*) FROM forward_plans").fetchone()[0])
             r_settles = int(rdb.execute("SELECT COUNT(*) FROM forward_settlements").fetchone()[0])
-            if rchk != "ok" or r_plans != plans or r_settles != settles:
+            r_states = int(rdb.execute("SELECT COUNT(*) FROM forward_states").fetchone()[0])
+            if rchk != "ok" or (r_plans, r_settles, r_states) != (plans, settles, states):
                 raise RuntimeError("备份恢复验证不一致")
 
     return {
@@ -67,6 +69,63 @@ def verify_backup_restore(backup_db: Path) -> dict[str, object]:
     }
 
 
+_REMOTE_BACKUP = """\
+import os, sqlite3, sys
+from contextlib import closing
+src_path, tmp_path = sys.argv[1:]
+os.close(os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+with closing(sqlite3.connect('file:' + src_path + '?mode=ro', uri=True, timeout=30)) as src:
+    with closing(sqlite3.connect(tmp_path)) as dst:
+        src.backup(dst)
+        dst.execute("PRAGMA journal_mode=DELETE")
+"""
+
+
+def _remote_checked(ssh, command: str, timeout: int, action: str) -> None:
+    _, stdout, stderr = ssh.exec_command(command, timeout=timeout)
+    status = stdout.channel.recv_exit_status()
+    if status != 0:
+        message = stderr.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"远端 SQLite {action}失败(rc={status}): {message}")
+
+
+def pull_backup(ssh, dest: Path) -> dict[str, object]:
+    """Stage a unique snapshot per pull. Commit the verified database last."""
+    dest.mkdir(parents=True, exist_ok=True)
+    remote_db = f"{REMOTE_BASE}/state/paper_forward.sqlite"
+    remote_tmp = f"/tmp/pf-consistent-{uuid.uuid4().hex}.sqlite"
+    command = shlex.join(["python3", "-c", _REMOTE_BACKUP, remote_db, remote_tmp])
+    with tempfile.TemporaryDirectory(dir=dest, prefix=".pf-pull-") as tmp:
+        staged_db = Path(tmp) / "paper_forward.sqlite"
+        extras = []
+        with ssh.open_sftp() as sftp:
+            try:
+                _remote_checked(ssh, command, 30, "一致性备份")
+                sftp.get(remote_tmp, str(staged_db))
+            finally:
+                files = [remote_tmp + suffix for suffix in ("", "-journal", "-wal", "-shm")]
+                _remote_checked(ssh, shlex.join(["rm", "-f", "--", *files]), 10, "临时文件清理")
+            info = verify_backup_restore(staged_db)
+            for rel in ("state/paper-forward.json", "logs/paper_forward.log"):
+                staged = Path(tmp) / Path(rel).name
+                try:
+                    sftp.get(f"{REMOTE_BASE}/{rel}", str(staged))
+                except FileNotFoundError:
+                    print(f"SKIP {rel} (not found)")
+                    continue
+                extras.append(staged)
+
+        for staged in extras:
+            digest = hashlib.sha256(staged.read_bytes()).hexdigest()[:12]
+            size = staged.stat().st_size
+            staged.replace(dest / staged.name)
+            print(f"OK {staged.name} ({size} bytes, sha256={digest})")
+        size = staged_db.stat().st_size
+        staged_db.replace(dest / staged_db.name)
+        print(f"OK {staged_db.name} ({size} bytes)")
+        return info
+
+
 def main() -> int:
     import paramiko
 
@@ -74,17 +133,6 @@ def main() -> int:
     host = re.search(r"^HOST = '([^']+)'", deploy_file.read_text("utf8"), re.M)[1]
     key_path = Path.home() / "Downloads/gongsimiyao.pem"
     dest = BACKUP_ROOT / date.today().isoformat()
-    dest.mkdir(parents=True, exist_ok=True)
-
-    remote_db = f"{REMOTE_BASE}/state/paper_forward.sqlite"
-    remote_tmp = f"/tmp/pf-consistent-{date.today().isoformat()}.sqlite"
-    remote_backup_cmd = (
-        "python3 -c \"import sqlite3, os; "
-        f"src=sqlite3.connect('file:{remote_db}?mode=ro', uri=True, timeout=30); "
-        f"dst=sqlite3.connect('{remote_tmp}'); "
-        "src.backup(dst); dst.close(); src.close(); "
-        f"os.chmod('{remote_tmp}', 0o600)\""
-    )
 
     with paramiko.SSHClient() as ssh:
         ssh.load_system_host_keys()
@@ -96,38 +144,11 @@ def main() -> int:
             allow_agent=False,
             look_for_keys=False,
         )
-        _stdin, stdout, stderr = ssh.exec_command(remote_backup_cmd, timeout=30)
-        exit_status = stdout.channel.recv_exit_status()
-        if exit_status != 0:
-            err_msg = stderr.read().decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"远端 SQLite 一致性备份失败(rc={exit_status}): {err_msg}")
-        try:
-            with ssh.open_sftp() as sftp:
-                lp_db = dest / "paper_forward.sqlite"
-                sftp.get(remote_tmp, str(lp_db))
-                print(f"OK paper_forward.sqlite ({lp_db.stat().st_size} bytes)")
-                for remote_rel, local_name in (
-                    ("state/paper-forward.json", "paper-forward.json"),
-                    ("logs/paper_forward.log", "paper_forward.log"),
-                ):
-                    rp = f"{REMOTE_BASE}/{remote_rel}"
-                    lp = dest / local_name
-                    try:
-                        sftp.get(rp, str(lp))
-                        digest = hashlib.sha256(lp.read_bytes()).hexdigest()[:12]
-                        print(f"OK {local_name} ({lp.stat().st_size} bytes, sha256={digest})")
-                    except FileNotFoundError:
-                        print(f"SKIP {remote_rel} (not found)")
-        finally:
-            ssh.exec_command(f"rm -f {remote_tmp}", timeout=10)
-
-    db_path = dest / "paper_forward.sqlite"
-    if db_path.is_file():
-        info = verify_backup_restore(db_path)
-        print(
-            f"integrity_check={info['integrity_check']} states={info['states']} "
-            f"plans={info['plans']} settlements={info['settlements']} sha256={info['sha256']}"
-        )
+        info = pull_backup(ssh, dest)
+    print(
+        f"integrity_check={info['integrity_check']} states={info['states']} "
+        f"plans={info['plans']} settlements={info['settlements']} sha256={info['sha256']}"
+    )
     return 0
 
 

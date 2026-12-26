@@ -71,6 +71,7 @@
 | 目的 | 命令 |
 |---|---|
 | 全量单测 | `python -m unittest discover -s tests` |
+| 纸面前瞻与备份 | [版本切换与核验](README.md#纸面前瞻的版本切换与核验)，运行 `python -m unittest discover -s tests -p "test_paper*.py"` 和 `python -m unittest discover -s tests -p test_pull_paper_forward.py`。Linux 发布测试需在 Linux 或 WSL 执行 |
 | 仅查 [索引链接](tests/test_project_index.py) | `python -m unittest discover -s tests -p test_project_index.py` |
 | 提交前查 Git 收录 | `python tests/test_project_index.py --check-git`，检查两份索引与本地链接目标，含已暂存文件 |
 | 本地重建页面 | `python -m tools.trends`，需要本地历史库及配套数据，会写入研究归档和生成目录 |

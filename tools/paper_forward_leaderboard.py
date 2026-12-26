@@ -29,7 +29,7 @@ from typing import Mapping, Sequence
 
 from etf_monitor.quotes import classify_security
 from tools.paper_forward_integrity import open_sessions_between, sanitize_public_text
-from tools.paper_forward_strategies import evaluate_strategy_completion
+from tools.paper_forward_strategies import evaluate_strategy_completion, opening_buy_shares
 from tools.quant_engine import (
     ExecutionConfig,
     _bar_price_limits,
@@ -93,6 +93,7 @@ def _simulate_buy_and_hold_series(
     prev_close_by_code: Mapping[str, float],
     initial_cash_per_code: float,
     exec_cfg: ExecutionConfig = ExecutionConfig(strict=True),
+    suspended: frozenset[tuple[str, str]] = frozenset(),
 ) -> dict[str, object]:
     """Simulate fair T+1 open buy-and-hold with identical ExecutionConfig(strict=True) costs & 100-share lots."""
     n = len(codes)
@@ -101,6 +102,7 @@ def _simulate_buy_and_hold_series(
     shares_by_code = {c: 0 for c in codes}
     bought_by_code = {c: False for c in codes}
     total_fees = 0.0
+    fees_by_day: dict[str, float] = {}
     trade_count = 0
     equity_by_day: dict[str, float] = {base_day: round(total_seed, 6)}
     last_close = dict(prev_close_by_code)
@@ -113,23 +115,23 @@ def _simulate_buy_and_hold_series(
                 # Missing bar -> cannot complete benchmark reliably
                 return {"available": False, "equity_by_day": {}, "total_fees": 0.0, "trade_count": 0}
             meta = classify_security(code)
-            prev_c = last_close.get(code, bar.open)
-            if not bought_by_code[code]:
+            prev_c = last_close.get(code)
+            if prev_c is None or prev_c <= 0:
+                return {"available": False, "equity_by_day": {}, "total_fees": 0.0, "trade_count": 0}
+            if not bought_by_code[code] and (code, day) not in suspended:
+                qty = opening_buy_shares(cash_by_code[code], prev_c, meta, exec_cfg)
                 lim_up, _ld, locked_up, _lkd = _bar_price_limits(bar, prev_c, meta.decimals)
                 fp = _try_open_buy(bar, meta.decimals, lim_up, locked_up, exec_cfg)
-                if fp is not None and fp > 0:
-                    lots = int(cash_by_code[code] // (fp * 100.0))
-                    while lots > 0:
-                        amt = lots * 100 * fp
-                        fee = calc_trade_fee(amt, "buy", meta.kind, exec_cfg)
-                        if amt + fee <= cash_by_code[code] + 1e-9:
-                            cash_by_code[code] -= amt + fee
-                            shares_by_code[code] += lots * 100
-                            total_fees += fee
-                            trade_count += 1
-                            bought_by_code[code] = True
-                            break
-                        lots -= 1
+                if qty > 0 and fp is not None and fp > 0:
+                    amt = qty * fp
+                    fee = calc_trade_fee(amt, "buy", meta.kind, exec_cfg)
+                    if amt + fee <= cash_by_code[code] + 1e-9:
+                        cash_by_code[code] -= amt + fee
+                        shares_by_code[code] = qty
+                        total_fees += fee
+                        fees_by_day[day] = fees_by_day.get(day, 0.0) + fee
+                        trade_count += 1
+                        bought_by_code[code] = True
             last_close[code] = bar.close
             day_eq += cash_by_code[code] + shares_by_code[code] * bar.close
         equity_by_day[day] = round(day_eq, 6)
@@ -138,6 +140,7 @@ def _simulate_buy_and_hold_series(
         "available": True,
         "equity_by_day": equity_by_day,
         "total_fees": round(total_fees, 2),
+        "fees_by_day": fees_by_day,
         "trade_count": trade_count,
         "seed_cash": total_seed,
     }
@@ -222,9 +225,10 @@ def build_batch_leaderboard(
     else:
         tr_map, tr_source = load_csi300_tr_from_history(history_db)
 
-    # Fetch ALL states, settlements, plans scoped strictly to this batch (NO LIMIT!)
-    key_filter = "state_key GLOB ?" if is_legacy else "state_key LIKE ?"
-    key_param = LEGACY_KEY_GLOB if is_legacy else f"{batch_id}:%"
+    # instr is case-sensitive and treats '_' and '%' literally. Include the
+    # separator so e.g. cmp_1 is also isolated from cmp_10.
+    key_filter = "state_key GLOB ?" if is_legacy else "instr(state_key, ?) = 1"
+    key_param = LEGACY_KEY_GLOB if is_legacy else f"{batch_id}:"
     state_rows = db.execute(
         f"""SELECT as_of_day, strategy_id, rule_version, role, code, cash, core_shares, equity,
                    active_days, exposed_days, max_drawdown_pct, ma40_cross_down_count, ma40_cross_up_count,
@@ -235,7 +239,7 @@ def build_batch_leaderboard(
         (key_param, started_day),
     ).fetchall()
 
-    s_filter = "settle_key GLOB ?" if is_legacy else "settle_key LIKE ?"
+    s_filter = "settle_key GLOB ?" if is_legacy else "instr(settle_key, ?) = 1"
     settle_rows = db.execute(
         f"""SELECT target_day, strategy_id, rule_version, code, bar_open, bar_high, bar_low, bar_close, bar_shares,
                    fills_json, fill_count, day_fees, end_equity, day_return_pct
@@ -245,7 +249,7 @@ def build_batch_leaderboard(
         (key_param, started_day),
     ).fetchall()
 
-    p_filter = "plan_key GLOB ?" if is_legacy else "plan_key LIKE ?"
+    p_filter = "plan_key GLOB ?" if is_legacy else "instr(plan_key, ?) = 1"
     plan_rows = db.execute(
         f"""SELECT target_day, strategy_id, rule_version, code, signal_close, summary
             FROM forward_plans
@@ -272,12 +276,15 @@ def build_batch_leaderboard(
 
     # (sid, code, day) -> state dict
     states_idx: dict[tuple[str, str, str], dict[str, object]] = {}
+    suspended: set[tuple[str, str]] = set()
     for row in state_rows:
         as_of, sid, ver, role, code, cash, csh, eq, ad, ed, mdd, cd, cu, tc, tf, extra_j = row
         sid_s, code_s, day_s = str(sid), str(code), str(as_of)
         if sid_s in versions_seen:
             versions_seen[sid_s].add(int(ver))
         extra = json.loads(extra_j) if extra_j else {}
+        if extra.get("suspended_day") == day_s:
+            suspended.add((code_s, day_s))
         states_idx[(sid_s, code_s, day_s)] = {
             "as_of_day": day_s,
             "rule_version": int(ver),
@@ -390,14 +397,16 @@ def build_batch_leaderboard(
     # Precompute B001 (510300 Buy&Hold) & B002 (Equal-5 Buy&Hold) over contiguous_days
     bh_510300 = (
         _simulate_buy_and_hold_series(
-            ["510300"], contiguous_days, started_day, bars_by_code_day, start_close_by_code, portfolio_seed, exec_cfg
+            ["510300"], contiguous_days, started_day, bars_by_code_day, start_close_by_code, portfolio_seed, exec_cfg,
+            suspended=frozenset(suspended),
         )
         if contiguous_days and "510300" in codes
         else {"available": False, "equity_by_day": {}, "total_fees": 0.0}
     )
     bh_equal5 = (
         _simulate_buy_and_hold_series(
-            codes, contiguous_days, started_day, bars_by_code_day, start_close_by_code, seed_cash, exec_cfg
+            codes, contiguous_days, started_day, bars_by_code_day, start_close_by_code, seed_cash, exec_cfg,
+            suspended=frozenset(suspended),
         )
         if contiguous_days
         else {"available": False, "equity_by_day": {}, "total_fees": 0.0}
@@ -489,7 +498,7 @@ def build_batch_leaderboard(
             bh_510300["equity_by_day"] if bh_510300["available"] else {},  # type: ignore[arg-type]
             base_day,
             w_days,
-            fees=float(bh_510300.get("total_fees", 0.0)),
+            fees=sum(bh_510300.get("fees_by_day", {}).get(day, 0.0) for day in w_days),
             is_proxy=True,
         )
         b_eq5 = _window_benchmark_summary(
@@ -499,13 +508,14 @@ def build_batch_leaderboard(
             bh_equal5["equity_by_day"] if bh_equal5["available"] else {},  # type: ignore[arg-type]
             base_day,
             w_days,
-            fees=float(bh_equal5.get("total_fees", 0.0)),
+            fees=sum(bh_equal5.get("fees_by_day", {}).get(day, 0.0) for day in w_days),
             is_proxy=True,
         )
 
         w_bench_ok = bool(b_csi300_tr["available"])
-        w_frozen = bool(freeze_reasons) or (not w_bench_ok)
-        w_freeze_reasons = list(freeze_reasons)
+        # A missing index observation outside this window only affects longer windows.
+        w_freeze_reasons = [r for r in freeze_reasons if r["code"] != "benchmark_missing" or not w_bench_ok]
+        w_frozen = bool(w_freeze_reasons) or not w_bench_ok
         if not w_bench_ok and not any(r["code"] == "benchmark_missing" for r in w_freeze_reasons):
             w_freeze_reasons.append(
                 {

@@ -2,7 +2,10 @@
 Description=Guanchao paper forward independent watchdog timer
 
 [Timer]
-OnCalendar=Mon..Fri *-*-* 21:35,23:15,08:50,09:15 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 21:35:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 23:15:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 08:50:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 09:15:00 Asia/Shanghai
 AccuracySec=15s
 Persistent=true
 

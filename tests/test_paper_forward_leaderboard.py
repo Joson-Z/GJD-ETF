@@ -148,6 +148,43 @@ def _seed_synthetic_batch(
 
 
 class PaperForwardLeaderboardTests(unittest.TestCase):
+    def test_literal_batch_id_cannot_borrow_another_batch_return_or_missing_day(self):
+        days = _sessions_ending("2026-12-28", 5)
+        with closing(sqlite3.connect(":memory:")) as db:
+            batch = _seed_synthetic_batch(
+                db, "cmp_1", days[0], days[1:-1], list(pf.FROZEN_RULES), CODES,
+                lambda *_: (10000., 10000., 1.),
+            )
+            for other in ("cmpA1", "CMP_1", "cmp_10"):
+                _seed_synthetic_batch(
+                    db, other, days[0], days[1:], list(pf.FROZEN_RULES), CODES,
+                    lambda sid, code, idx, day: (10000. + 100 * idx, 5000., 1.),
+                )
+            result = build_batch_leaderboard(
+                db, batch, due_day=days[-1], latest_complete_day=days[-2],
+                csi300_tr_series={d: 1000. for d in days},
+            )
+            self.assertTrue(result["frozen"])
+            self.assertEqual(result["common_days"], 3)
+            self.assertEqual(result["pending_missing_slots"], 15)
+            self.assertTrue(all(r["return_pct"] == 0 for r in result["windows"]["since_start"]["rows"]))
+            manifest = pf._load_active_batch(db, "cmp_1")
+            state = pf._load_latest_state(db, pf.FROZEN_RULES[0][0], CODES[0], batch=manifest)
+            self.assertEqual(state.as_of_day, days[-2])
+
+    def test_old_missing_index_and_entry_fee_do_not_leak_into_rolling_window(self):
+        days = _sessions_ending("2026-12-28", 23)
+        with closing(sqlite3.connect(":memory:")) as db:
+            batch = _seed_synthetic_batch(db, "cmp", days[0], days[1:], list(pf.FROZEN_RULES), CODES,
+                                          lambda *_: (10000., 10000., 1.))
+            result = build_batch_leaderboard(db, batch, due_day=days[-1], latest_complete_day=days[-1],
+                                             csi300_tr_series={d: 1000. for d in days[1:]})
+        longer, short = result["windows"]["since_start"], result["windows"]["20d"]
+        self.assertTrue(longer["frozen"])
+        self.assertFalse(short["frozen"])
+        self.assertGreater(longer["benchmarks"]["bh_510300"]["fees"], 0)
+        self.assertEqual(short["benchmarks"]["bh_510300"]["fees"], 0)
+
     def test_01_acceptance_math_5slot_dilution_and_100_110_88_105_mdd(self) -> None:
         # C5 fixed example 2: 100 -> 110 -> 88 -> 105 => exact max drawdown = -20.0%
         mdd = compute_portfolio_max_drawdown_pct([100.0, 110.0, 88.0, 105.0])

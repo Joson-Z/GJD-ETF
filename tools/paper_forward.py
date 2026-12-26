@@ -2,9 +2,9 @@
 
 Enforces the frozen protocol recorded in `data/research.sqlite` without modifying
 `tools/quant_engine.py` or `tools/splits.py`:
-- Primary validation: `Q003_NAIVE_MA40_CAP` v2 (`Naive-MA40-Cap`)
-- Shadow observations: `Q001_TREND_CAP_SHIELD` v3 (`Trend-Cap-Shield`) and
-  `Q002_TREND_CAP_HUNTER_SHADOW` v3 (`Trend-Cap-Hunter`)
+- Primary validation: `Q003_NAIVE_MA40_CAP` v3 (`Naive-MA40-Cap`)
+- Shadow observations: `Q001_TREND_CAP_SHIELD` v4 (`Trend-Cap-Shield`) and
+  `Q002_TREND_CAP_HUNTER_SHADOW` v4 (`Trend-Cap-Hunter`)
 
 Protocol rules:
 1. Verify live `source_sha256` & `protocol_sha256` against `data/research.sqlite` before every action.
@@ -23,7 +23,7 @@ import math
 import os
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -64,6 +64,8 @@ from tools.paper_forward_integrity import (
 from tools.paper_forward_leaderboard import build_batch_leaderboard
 from tools.paper_forward_strategies import (
     EXTENSION_RULES,
+    PlanConflict,
+    RotationDataGap,
     compute_q004_plan,
     compute_q005_plans,
     evaluate_strategy_completion,
@@ -72,12 +74,15 @@ from tools.paper_forward_strategies import (
     settle_q004_session,
     settle_q005_sessions,
     verify_extension_protocol,
+    witnessed_orders,
 )
 from tools.quant_engine import (
     ASharePolicyContext,
     ExecutionConfig,
     FastMultiSourceFeed,
+    NAIVE_RULE_VERSION,
     STANDARD_BENCHMARK_CASH,
+    TREND_RULE_VERSION,
     WARMUP_BARS,
     _bar_price_limits,
     _lagged_etf_flow_confirmed,
@@ -87,6 +92,7 @@ from tools.quant_engine import (
     _try_open_sell,
     _try_stop_sell,
     calc_trade_fee,
+    freeze_protocol_to_research_db,
     full_protocol_bundle,
     load_ashare_policy_context,
     load_readonly_history,
@@ -102,9 +108,9 @@ DEFAULT_CODES = ("588170", "512480", "515980", "562500", "510300")
 MIN_FORWARD_DAYS = 120
 
 FROZEN_RULES: tuple[tuple[str, int, str, str], ...] = (
-    ("Q003_NAIVE_MA40_CAP", 2, "primary_paper_forward", "Naive-MA40-Cap"),
-    ("Q001_TREND_CAP_SHIELD", 3, "shadow_paper_forward", "Trend-Cap-Shield"),
-    ("Q002_TREND_CAP_HUNTER_SHADOW", 3, "shadow_paper_forward", "Trend-Cap-Hunter"),
+    ("Q003_NAIVE_MA40_CAP", NAIVE_RULE_VERSION, "primary_paper_forward", "Naive-MA40-Cap"),
+    ("Q001_TREND_CAP_SHIELD", TREND_RULE_VERSION, "shadow_paper_forward", "Trend-Cap-Shield"),
+    ("Q002_TREND_CAP_HUNTER_SHADOW", TREND_RULE_VERSION, "shadow_paper_forward", "Trend-Cap-Hunter"),
 )
 ALL_REGISTERED_RULES: tuple[tuple[str, int, str, str], ...] = FROZEN_RULES + EXTENSION_RULES
 LEGACY_KEY_GLOB = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:*"
@@ -455,7 +461,7 @@ def _rule_label_lookup(strategy_id: str) -> str:
 
 def _ensure_legacy_batch_registered(db: sqlite3.Connection) -> None:
     """Non-destructively migrate an existing pre-P0 ledger by registering its active batch manifest."""
-    if db.execute("SELECT COUNT(*) FROM forward_batches").fetchone()[0] > 0:
+    if db.execute("SELECT 1 FROM forward_batches WHERE is_legacy_key_format=1").fetchone():
         return
     run_row = db.execute(
         "SELECT run_id, started_at, protocol_sha256, codes_json, seed_cash, min_days FROM forward_runs ORDER BY started_at ASC LIMIT 1"
@@ -463,7 +469,7 @@ def _ensure_legacy_batch_registered(db: sqlite3.Connection) -> None:
     if run_row is None:
         return
     run_id, started_at, proto_sha, codes_json, seed_cash, min_days = run_row
-    min_day_row = db.execute("SELECT MIN(as_of_day) FROM forward_states").fetchone()
+    min_day_row = db.execute("SELECT MIN(as_of_day) FROM forward_states WHERE state_key GLOB ?", (LEGACY_KEY_GLOB,)).fetchone()
     started_day = str(min_day_row[0]) if min_day_row and min_day_row[0] else ""
     if not started_day:
         return
@@ -471,9 +477,9 @@ def _ensure_legacy_batch_registered(db: sqlite3.Connection) -> None:
     state_rules = db.execute(
         """SELECT DISTINCT strategy_id, rule_version, role
            FROM forward_states
-           WHERE as_of_day=?
+           WHERE as_of_day=? AND state_key GLOB ?
            ORDER BY strategy_id ASC, rule_version ASC""",
-        (started_day,),
+        (started_day, LEGACY_KEY_GLOB),
     ).fetchall()
     rules = [
         BatchRuleSpec(
@@ -789,6 +795,17 @@ def compute_next_day_plan(
                         }
                     )
                     break
+        # The frozen hunter can take profit on a weak rebound. Publish this
+        # contingent order before the session, just like its stop order.
+        if prev_c < ma20:
+            for tr in sim_tranches:
+                if str(tr["buy_day"]) < target_day:
+                    orders.append({
+                        "action": "limit_sell", "tier": int(tr["tier"]),
+                        "shares": int(tr["shares"]),
+                        "price": round_tick(float(tr["buy_price"]) * (1 + max(0.06, 2 * atr_pct)), decimals),
+                        "reason": f"弱反抽止盈#{int(tr['tier'])+1}",
+                    })
         if not orders:
             orders.append(
                 {
@@ -855,24 +872,19 @@ def settle_one_session(
     policy_ctx: ASharePolicyContext,
     meta: SecurityMeta,
     exec_cfg: ExecutionConfig = ExecutionConfig(strict=True),
+    *,
+    recorded_plan: Mapping[str, object] | None = None,
 ) -> tuple[StrategyState, list[dict[str, object]], str]:
-    """Settle `target_bar` using bit-for-bit identical rules to the frozen `quant_engine.py` backtesters."""
+    """Use the stored order book in live cycles. Standalone replays generate it from prior bars."""
     ind = _compute_indicators(bars_before)
     prev_c = ind["prev_c"]
     prev_h = ind["prev_h"]
     ma20 = ind["ma20"]
     ma40 = ind["ma40"]
-    ma20_prev = ind["ma20_prev"]
-    atr_pct = ind["atr_pct"]
     ref_high = ind["ref_high"]
     decimals, kind = meta.decimals, meta.kind
     day = target_bar.timestamp
     lim_up, lim_dn, locked_up, locked_dn = _bar_price_limits(target_bar, prev_c, decimals)
-
-    prior_days = [b.timestamp for b in bars_before[-11:]]
-    pol_ok, broad_ok, _ = policy_ctx.evaluate_prior_to(day, prior_days)
-    macro_shield = pol_ok or broad_ok
-    etf_flow_ok = _lagged_etf_flow_confirmed(list(bars_before), len(bars_before) - 1)
 
     cash = state.cash
     core_shares = state.core_shares
@@ -885,7 +897,9 @@ def settle_one_session(
     fills: list[dict[str, object]] = []
     sid = state.strategy_id
 
-    extra_meta_out = state.extra_meta_json
+    extra_meta = state.extra_meta_dict()
+    extra_meta.pop("suspended_day", None)
+    extra_meta_out = json.dumps(extra_meta, sort_keys=True, ensure_ascii=False)
     if sid == "Q004_LEFT_D_BATCH":
         res = settle_q004_session(
             cash=cash,
@@ -898,6 +912,7 @@ def settle_one_session(
             meta=meta,
             exec_cfg=exec_cfg,
             seed_cash=STANDARD_BENCHMARK_CASH,
+            recorded_plan=recorded_plan,
         )
         cash = float(res["cash"])
         tranches = [dict(t) for t in res["tranches"]]  # type: ignore[union-attr]
@@ -905,298 +920,99 @@ def settle_one_session(
         wins = list(res["positive_wins"])  # type: ignore[arg-type]
         fills = list(res["fills"])  # type: ignore[arg-type]
         extra_meta_out = json.dumps({"q004": res["q004_meta"]}, sort_keys=True, ensure_ascii=False)
-    elif sid == "Q003_NAIVE_MA40_CAP":
-        if core_shares > 0:
-            core_peak = max(core_peak, prev_h)
-        trailing_hit = core_shares > 0 and core_peak > 0 and prev_c < core_peak * (1.0 - max(0.10, 2.8 * atr_pct))
-        trend_up = prev_c > ma40 and ma20 >= ma20_prev * 0.998 and not trailing_hit
-        trend_broken = (prev_c < ma40 * 0.98 and ma20 < ma20_prev) or trailing_hit
-        eq_prev = cash + core_shares * prev_c
-
-        if trend_broken and core_shares > 0 and core_buy_day < day:
-            fp = _try_open_sell(target_bar, decimals, lim_dn, locked_dn, exec_cfg)
-            if fp is not None:
-                qty = core_shares
-                amt = qty * fp
-                fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
-                pnl = amt - fee - core_cost_yuan
-                cash += amt - fee
-                core_shares = 0
-                core_cost_yuan = 0.0
-                core_peak = 0.0
-                if pnl > 0:
-                    wins.append(round(pnl, 4))
-                fills.append({"side": "sell", "shares": qty, "price": fp, "fee": fee, "pnl": round(pnl, 2), "note": "朴素MA40止盈/破位退出"})
-        elif trend_up and core_shares == 0:
-            fp = _try_open_buy(target_bar, decimals, lim_up, locked_up, exec_cfg)
-            if fp is not None and fp > 0:
-                lots = int(min(cash - 1.0, eq_prev * 0.38) // (fp * 100.0))
-                if lots > 0:
-                    qty = lots * 100
-                    amt = qty * fp
-                    fee = calc_trade_fee(amt, "buy", kind, exec_cfg)
-                    if amt + fee <= cash:
-                        cash -= amt + fee
-                        core_shares = qty
-                        core_cost_yuan = amt + fee
-                        core_buy_day = day
-                        core_peak = fp
-                        fills.append({"side": "buy", "shares": qty, "price": fp, "fee": fee, "pnl": 0.0, "note": "朴素MA40建仓(38%)"})
-
-    elif sid == "Q001_TREND_CAP_SHIELD":
-        if core_shares > 0:
-            core_peak = max(core_peak, prev_h)
-        trailing_hit = core_shares > 0 and core_peak > 0 and prev_c < core_peak * (1.0 - max(0.10, 2.8 * atr_pct))
-        trend_up = prev_c > ma40 and ma20 >= ma20_prev * 0.998 and not trailing_hit
-        trend_broken = (prev_c < ma40 * 0.98 and ma20 < ma20_prev) or trailing_hit
-        eq_prev = cash + (core_shares + sum(int(t["shares"]) for t in tranches)) * prev_c
-
-        exited_today = False
-        if trend_broken and core_shares > 0 and core_buy_day < day:
-            fp = _try_open_sell(target_bar, decimals, lim_dn, locked_dn, exec_cfg)
-            if fp is not None:
-                qty = core_shares
-                amt = qty * fp
-                fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
-                pnl = amt - fee - core_cost_yuan
-                cash += amt - fee
-                core_shares = 0
-                core_cost_yuan = 0.0
-                core_peak = 0.0
-                if pnl > 0:
-                    wins.append(round(pnl, 4))
-                fills.append({"side": "sell", "shares": qty, "price": fp, "fee": fee, "pnl": round(pnl, 2), "note": "底仓止盈/破位退出"})
-                exited_today = True
-
-        for tr in list(tranches):
-            if str(tr["buy_day"]) >= day:
-                continue
-            stop_p = round_tick(float(tr["buy_price"]) * 0.93, decimals)
-            fp = _try_stop_sell(target_bar, stop_p, decimals, lim_dn, locked_dn, exec_cfg)
-            if fp is not None:
-                qty = int(tr["shares"])
-                amt = qty * fp
-                fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
-                pnl = amt - fee - (qty * float(tr["buy_price"]) + float(tr["buy_fee"]))
-                cash += amt - fee
-                tranches.remove(tr)
-                if pnl > 0:
-                    wins.append(round(pnl, 4))
-                fills.append({"side": "sell", "shares": qty, "price": fp, "fee": fee, "pnl": round(pnl, 2), "note": f"护盾-7%止损#{int(tr['tier'])+1}"})
-                exited_today = True
-
-        bought_today = False
-        if not exited_today and trend_up and core_shares == 0:
-            core_pct = 0.42 if macro_shield else 0.35
-            fp = _try_open_buy(target_bar, decimals, lim_up, locked_up, exec_cfg)
-            if fp is not None and fp > 0:
-                lots = int(min(cash - 1.0, eq_prev * core_pct) // (fp * 100.0))
-                if lots > 0:
-                    qty = lots * 100
-                    amt = qty * fp
-                    fee = calc_trade_fee(amt, "buy", kind, exec_cfg)
-                    if amt + fee <= cash:
-                        cash -= amt + fee
-                        core_shares = qty
-                        core_cost_yuan = amt + fee
-                        core_buy_day = day
-                        core_peak = fp
-                        fills.append({"side": "buy", "shares": qty, "price": fp, "fee": fee, "pnl": 0.0, "note": f"顺势底仓({int(core_pct*100)}%)"})
-                        bought_today = True
-
-        stop_floor = round_tick(ref_high * (1.0 - max(0.19, 4.0 * atr_pct)), decimals)
-        allow_dip = etf_flow_ok and (prev_c >= ma40 or macro_shield) and prev_c >= stop_floor
-        if not exited_today and not bought_today and allow_dip and len(tranches) < 2:
-            tranche_budget = eq_prev * 0.15
-            for t_idx, mult in enumerate((1.8, 2.7)):
-                if t_idx in used_tiers:
-                    continue
-                min_dd = 0.065 * (t_idx + 1) if prev_c >= ma40 else (0.095 + 0.045 * t_idx)
-                dd = min(0.20, max(min_dd, mult * atr_pct))
-                limit_buy = round_tick(ref_high * (1.0 - dd), decimals)
-                fp = _try_limit_buy(target_bar, limit_buy, decimals, lim_up, locked_up, exec_cfg)
-                if fp is not None:
-                    lots = int(min(tranche_budget, cash - 1.0) // (fp * 100.0))
-                    if lots > 0:
-                        qty = lots * 100
-                        amt = qty * fp
-                        fee = calc_trade_fee(amt, "buy", kind, exec_cfg)
-                        if amt + fee <= cash:
-                            cash -= amt + fee
-                            tranches.append({"tier": t_idx, "shares": qty, "buy_price": fp, "buy_fee": fee, "buy_day": day})
-                            used_tiers.add(t_idx)
-                            fills.append({"side": "buy", "shares": qty, "price": fp, "fee": fee, "pnl": 0.0, "note": f"护盾低吸#{t_idx+1}"})
-                            bought_today = True
-                    break
-
-        if not exited_today and not bought_today and tranches:
-            rebound_pct = max(0.045, 1.7 * atr_pct)
-            for tr in [t for t in tranches if str(t["buy_day"]) < day]:
-                target_sell = round_tick(float(tr["buy_price"]) * (1.0 + rebound_pct), decimals)
-                fp = _try_limit_sell(target_bar, target_sell, decimals, lim_dn, locked_dn, exec_cfg)
-                if fp is not None:
-                    qty = int(tr["shares"])
-                    amt = qty * fp
-                    fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
-                    pnl = amt - fee - (qty * float(tr["buy_price"]) + float(tr["buy_fee"]))
-                    cash += amt - fee
-                    tranches.remove(tr)
-                    used_tiers.discard(int(tr["tier"]))
-                    if pnl > 0:
-                        wins.append(round(pnl, 4))
-                    fills.append({"side": "sell", "shares": qty, "price": fp, "fee": fee, "pnl": round(pnl, 2), "note": f"护盾止盈#{int(tr['tier'])+1}"})
-                    break
-
-        if prev_c >= ref_high * 0.985 and not tranches:
-            used_tiers.clear()
-
-    elif sid == "Q002_TREND_CAP_HUNTER_SHADOW":
-        max_core_pct = 0.78
-        eq_prev = cash + (core_shares + sum(int(t["shares"]) for t in tranches)) * prev_c
-        if prev_c > ma20 and prev_c > ma40 and tranches:
-            for tr in list(tranches):
-                if str(tr["buy_day"]) < day and prev_c > float(tr["buy_price"]):
-                    if (core_shares + int(tr["shares"])) * prev_c <= eq_prev * (max_core_pct + 0.06):
-                        core_shares += int(tr["shares"])
-                        core_cost_yuan += int(tr["shares"]) * float(tr["buy_price"]) + float(tr["buy_fee"])
-                        if str(tr["buy_day"]) > core_buy_day:
-                            core_buy_day = str(tr["buy_day"])
-                        core_peak = max(core_peak, prev_h, float(tr["buy_price"]))
-                        tranches.remove(tr)
-                        used_tiers.discard(int(tr["tier"]))
-        if core_shares > 0:
-            core_peak = max(core_peak, prev_h)
-        trail_drop = max(0.13, min(0.20, 3.4 * atr_pct))
-        trailing_hit = core_shares > 0 and core_peak > 0 and prev_c < core_peak * (1.0 - trail_drop)
-        trend_up = prev_c > ma40 and ma20 >= ma20_prev * 0.997 and not trailing_hit
-        trend_broken = (prev_c < ma40 * 0.972 and ma20 < ma20_prev) or trailing_hit
-
-        exited_today = False
-        if core_shares > 0 and core_buy_day < day:
-            avg_c = core_cost_yuan / core_shares
-            core_stop_p = round_tick(avg_c * 0.88, decimals)
-            stop_fill = _try_stop_sell(target_bar, core_stop_p, decimals, lim_dn, locked_dn, exec_cfg)
-            if stop_fill is not None:
-                qty = core_shares
-                amt = qty * stop_fill
-                fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
-                pnl = amt - fee - core_cost_yuan
-                cash += amt - fee
-                core_shares = 0
-                core_cost_yuan = 0.0
-                core_peak = 0.0
-                if pnl > 0:
-                    wins.append(round(pnl, 4))
-                fills.append({"side": "sell", "shares": qty, "price": stop_fill, "fee": fee, "pnl": round(pnl, 2), "note": "主仓硬止损保护"})
-                exited_today = True
-            elif trend_broken:
-                open_fill = _try_open_sell(target_bar, decimals, lim_dn, locked_dn, exec_cfg)
-                if open_fill is not None:
-                    qty = core_shares
-                    amt = qty * open_fill
-                    fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
-                    pnl = amt - fee - core_cost_yuan
-                    cash += amt - fee
-                    core_shares = 0
-                    core_cost_yuan = 0.0
-                    core_peak = 0.0
-                    if pnl > 0:
-                        wins.append(round(pnl, 4))
-                    fills.append({"side": "sell", "shares": qty, "price": open_fill, "fee": fee, "pnl": round(pnl, 2), "note": "主仓移动止盈/破位退出"})
-                    exited_today = True
-
-        for tr in list(tranches):
-            if str(tr["buy_day"]) >= day:
-                continue
-            stop_p = round_tick(float(tr["buy_price"]) * 0.925, decimals)
-            fp = _try_stop_sell(target_bar, stop_p, decimals, lim_dn, locked_dn, exec_cfg)
-            if fp is not None:
-                qty = int(tr["shares"])
-                amt = qty * fp
-                fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
-                pnl = amt - fee - (qty * float(tr["buy_price"]) + float(tr["buy_fee"]))
-                cash += amt - fee
-                tranches.remove(tr)
-                if pnl > 0:
-                    wins.append(round(pnl, 4))
-                fills.append({"side": "sell", "shares": qty, "price": fp, "fee": fee, "pnl": round(pnl, 2), "note": f"伏击仓-7.5%止损#{int(tr['tier'])+1}"})
-                exited_today = True
-
-        bought_today = False
-        target_pct = max_core_pct if macro_shield else max(0.35, max_core_pct - 0.07)
-        if not exited_today and trend_up and core_shares * prev_c < eq_prev * (target_pct * 0.70):
-            add_budget = min(cash - 1.0, max(0.0, eq_prev * target_pct - core_shares * prev_c))
-            fp = _try_open_buy(target_bar, decimals, lim_up, locked_up, exec_cfg)
-            if fp is not None and fp > 0:
-                lots = int(add_budget // (fp * 100.0))
-                if lots > 0:
-                    qty = lots * 100
-                    amt = qty * fp
-                    fee = calc_trade_fee(amt, "buy", kind, exec_cfg)
-                    if amt + fee <= cash:
-                        cash -= amt + fee
-                        core_shares += qty
-                        core_cost_yuan += amt + fee
-                        core_buy_day = day
-                        core_peak = max(core_peak, fp)
-                        fills.append({"side": "buy", "shares": qty, "price": fp, "fee": fee, "pnl": 0.0, "note": f"顺势主仓({int(target_pct*100)}%)"})
-                        bought_today = True
-
-        stop_floor = round_tick(ref_high * (1.0 - max(0.20, 4.2 * atr_pct)), decimals)
-        cur_inv = (core_shares + sum(int(t["shares"]) for t in tranches)) * prev_c
-        if (
-            not exited_today
-            and not bought_today
-            and etf_flow_ok
-            and (prev_c >= ma40 or macro_shield)
-            and prev_c >= stop_floor
-            and cur_inv < eq_prev * max_core_pct
-            and len(tranches) < 2
-        ):
-            tranche_budget = min(eq_prev * 0.22, max(0.0, eq_prev * max_core_pct - cur_inv))
-            for t_idx, mult in enumerate((1.6, 2.5)):
-                if t_idx in used_tiers:
-                    continue
-                min_dd = 0.055 * (t_idx + 1) if prev_c >= ma40 else (0.085 + 0.045 * t_idx)
-                dd = min(0.20, max(min_dd, mult * atr_pct))
-                limit_buy = round_tick(ref_high * (1.0 - dd), decimals)
-                fp = _try_limit_buy(target_bar, limit_buy, decimals, lim_up, locked_up, exec_cfg)
-                if fp is not None:
-                    lots = int(min(tranche_budget, cash - 1.0) // (fp * 100.0))
-                    if lots > 0:
-                        qty = lots * 100
-                        amt = qty * fp
-                        fee = calc_trade_fee(amt, "buy", kind, exec_cfg)
-                        if amt + fee <= cash:
-                            cash -= amt + fee
-                            tranches.append({"tier": t_idx, "shares": qty, "buy_price": fp, "buy_fee": fee, "buy_day": day})
-                            used_tiers.add(t_idx)
-                            fills.append({"side": "buy", "shares": qty, "price": fp, "fee": fee, "pnl": 0.0, "note": f"托底伏击#{t_idx+1}"})
-                            bought_today = True
-                    break
-
-        if not exited_today and not bought_today and tranches and prev_c < ma20:
-            rebound_pct = max(0.06, 2.0 * atr_pct)
-            for tr in [t for t in tranches if str(t["buy_day"]) < day]:
-                target_sell = round_tick(float(tr["buy_price"]) * (1.0 + rebound_pct), decimals)
-                fp = _try_limit_sell(target_bar, target_sell, decimals, lim_dn, locked_dn, exec_cfg)
-                if fp is not None:
-                    qty = int(tr["shares"])
-                    amt = qty * fp
-                    fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
-                    pnl = amt - fee - (qty * float(tr["buy_price"]) + float(tr["buy_fee"]))
-                    cash += amt - fee
-                    tranches.remove(tr)
-                    used_tiers.discard(int(tr["tier"]))
-                    if pnl > 0:
-                        wins.append(round(pnl, 4))
-                    fills.append({"side": "sell", "shares": qty, "price": fp, "fee": fee, "pnl": round(pnl, 2), "note": f"弱反抽止盈#{int(tr['tier'])+1}"})
-                    break
-
-        if prev_c >= ref_high * 0.985 and not tranches:
-            used_tiers.clear()
     else:
-        raise ValueError(f"未知冻结策略ID: {sid}")
+        projected = compute_next_day_plan(state, bars_before, day, policy_ctx, decimals)
+        assert isinstance(projected["orders"], list)
+        orders = witnessed_orders(state.code, projected["orders"], recorded_plan, prev_c)
+
+        # A hunter tranche promoted to the core is not a new trade.
+        if sid == "Q002_TREND_CAP_HUNTER_SHADOW" and prev_c > max(ma20, ma40):
+            eq_prev = state.equity_at(prev_c)
+            for tr in list(tranches):
+                qty = int(tr["shares"])
+                if (str(tr["buy_day"]) < day and prev_c > float(tr["buy_price"])
+                        and (core_shares + qty) * prev_c <= eq_prev * (0.78 + 0.06)):
+                    core_shares += qty
+                    core_cost_yuan += qty * float(tr["buy_price"]) + float(tr["buy_fee"])
+                    core_buy_day = max(core_buy_day, str(tr["buy_day"]))
+                    core_peak = max(core_peak, float(tr["buy_price"]))
+                    tranches.remove(tr)
+                    used_tiers.discard(int(tr["tier"]))
+        if core_shares:
+            core_peak = max(core_peak, prev_h)
+
+        # An intraday low must never replace an opening exit.
+        priority = {"open_sell": 0, "open_buy": 1, "stop_sell": 2, "limit_buy": 3, "limit_sell": 4}
+        for od in sorted(orders, key=lambda item: priority.get(str(item["action"]), 5)):
+            action = str(od["action"])
+            if action not in priority:
+                continue
+            tier = int(od["tier"]) if "tier" in od else None
+            if action in ("open_buy", "limit_buy"):
+                if fills:
+                    continue
+                fp = (_try_open_buy(target_bar, decimals, lim_up, locked_up, exec_cfg)
+                      if action == "open_buy" else
+                      _try_limit_buy(target_bar, float(od["price"]), decimals, lim_up, locked_up, exec_cfg))
+                if fp is None or fp <= 0:
+                    continue
+                budget = min(float(od["budget_yuan"]), cash - 1.0)
+                qty = int(budget // (fp * 100)) * 100
+                amt = qty * fp
+                fee = calc_trade_fee(amt, "buy", kind, exec_cfg)
+                if qty <= 0 or amt + fee > cash:
+                    continue
+                cash -= amt + fee
+                if tier is None:
+                    core_shares += qty
+                    core_cost_yuan += amt + fee
+                    core_buy_day = day
+                    core_peak = max(core_peak, fp)
+                else:
+                    tranches.append({"tier": tier, "shares": qty, "buy_price": fp, "buy_fee": fee, "buy_day": day})
+                    used_tiers.add(tier)
+                fills.append({"side": "buy", "shares": qty, "price": fp, "fee": fee, "pnl": 0.0, "note": od["reason"]})
+                continue
+
+            if action == "limit_sell" and fills:
+                continue
+            tr = next((t for t in tranches if int(t["tier"]) == tier), None)
+            if tier is None:
+                if not core_shares or core_buy_day >= day:
+                    continue
+                qty, cost = core_shares, core_cost_yuan
+            elif tr is not None and str(tr["buy_day"]) < day:
+                qty = int(tr["shares"])
+                cost = qty * float(tr["buy_price"]) + float(tr["buy_fee"])
+            else:
+                continue
+            if qty != int(od["shares"]):
+                raise PlanConflict(state.code)
+            if action == "open_sell":
+                fp = _try_open_sell(target_bar, decimals, lim_dn, locked_dn, exec_cfg)
+            elif action == "stop_sell":
+                fp = _try_stop_sell(target_bar, float(od["price"]), decimals, lim_dn, locked_dn, exec_cfg)
+            else:
+                fp = _try_limit_sell(target_bar, float(od["price"]), decimals, lim_dn, locked_dn, exec_cfg)
+            if fp is None:
+                continue
+            amt = qty * fp
+            fee = calc_trade_fee(amt, "sell", kind, exec_cfg)
+            pnl = amt - fee - cost
+            cash += amt - fee
+            if tr is None:
+                core_shares = 0
+                core_cost_yuan = core_peak = 0.0
+            else:
+                tranches.remove(tr)
+                if action == "limit_sell":
+                    used_tiers.discard(tier)
+            if pnl > 0:
+                wins.append(round(pnl, 4))
+            fills.append({"side": "sell", "shares": qty, "price": fp, "fee": fee, "pnl": round(pnl, 2), "note": od["reason"]})
+
+        if prev_c >= ref_high * 0.985 and not tranches:
+            used_tiers.clear()
 
     # Update MA40 cross tracking strictly on completed `target_bar.close` vs updated MA40
     after_closes = [b.close for b in bars_before[-39:]] + [target_bar.close]
@@ -1287,14 +1103,14 @@ def _load_latest_state(
     batch: BatchManifest | None = None,
 ) -> StrategyState | None:
     if batch is not None and not batch.is_legacy_key_format:
-        prefix = f"{batch.batch_id}:%"
+        prefix = f"{batch.batch_id}:"
         if rule_version is not None:
             row = db.execute(
                 """SELECT as_of_day, rule_version, role, cash, core_shares, equity, active_days, exposed_days,
                           peak_equity, max_drawdown_pct, prev_above_ma40, ma40_cross_down_count, ma40_cross_up_count,
                           trade_count, total_fees, extra_json
                    FROM forward_states
-                   WHERE state_key LIKE ? AND strategy_id=? AND rule_version=? AND code=?
+                   WHERE instr(state_key, ?) = 1 AND strategy_id=? AND rule_version=? AND code=?
                    ORDER BY as_of_day DESC LIMIT 1""",
                 (prefix, strategy_id, rule_version, code),
             ).fetchone()
@@ -1304,7 +1120,7 @@ def _load_latest_state(
                           peak_equity, max_drawdown_pct, prev_above_ma40, ma40_cross_down_count, ma40_cross_up_count,
                           trade_count, total_fees, extra_json
                    FROM forward_states
-                   WHERE state_key LIKE ? AND strategy_id=? AND code=?
+                   WHERE instr(state_key, ?) = 1 AND strategy_id=? AND code=?
                    ORDER BY as_of_day DESC LIMIT 1""",
                 (prefix, strategy_id, code),
             ).fetchone()
@@ -1493,6 +1309,13 @@ def _validate_settlement_cashflow(
     return None
 
 
+def _frozen_bar(previous: OhlcvBar, day: str) -> OhlcvBar:
+    return OhlcvBar(
+        previous.code, day, previous.close, previous.close, previous.close, previous.close,
+        0.0, 0.0, previous.shares,
+    )
+
+
 def _settle_confirmed_suspended_session(
     state: StrategyState,
     bars_before: Sequence[OhlcvBar],
@@ -1500,45 +1323,22 @@ def _settle_confirmed_suspended_session(
 ) -> tuple[StrategyState, list[dict[str, object]], str, OhlcvBar]:
     """Freeze state cleanly for an explicitly confirmed suspended trading session (no fills, no fake prices)."""
     prev_bar = bars_before[-1]
-    synthetic_bar = OhlcvBar(
-        code=state.code,
-        timestamp=target_day,
-        open=prev_bar.close,
-        high=prev_bar.close,
-        low=prev_bar.close,
-        close=prev_bar.close,
-        volume=0.0,
-        amount=0.0,
-        shares=prev_bar.shares,
-    )
+    synthetic_bar = _frozen_bar(prev_bar, target_day)
     total_shares = state.total_shares()
     end_eq = state.equity_at(prev_bar.close)
     peak_eq = max(state.peak_equity, end_eq)
     dd_pct = (end_eq / peak_eq - 1.0) * 100.0 if peak_eq > 0 else 0.0
     max_dd = min(state.max_drawdown_pct, dd_pct)
-    new_st = StrategyState(
-        strategy_id=state.strategy_id,
-        rule_version=state.rule_version,
-        role=state.role,
-        code=state.code,
+    new_st = replace(
+        state,
         as_of_day=target_day,
-        cash=state.cash,
-        core_shares=state.core_shares,
-        core_cost_yuan=state.core_cost_yuan,
-        core_buy_day=state.core_buy_day,
-        core_peak=state.core_peak,
-        tactical_tranches=state.tactical_tranches,
-        used_tiers=state.used_tiers,
         active_days=state.active_days + 1,
         exposed_days=state.exposed_days + (1 if total_shares > 0 else 0),
         peak_equity=round(peak_eq, 6),
         max_drawdown_pct=round(max_dd, 4),
-        prev_above_ma40=state.prev_above_ma40,
-        ma40_cross_down_count=state.ma40_cross_down_count,
-        ma40_cross_up_count=state.ma40_cross_up_count,
-        trade_count=state.trade_count,
-        total_fees=state.total_fees,
-        positive_wins=state.positive_wins,
+        extra_meta_json=json.dumps(
+            {**state.extra_meta_dict(), "suspended_day": target_day}, sort_keys=True, ensure_ascii=False,
+        ),
     )
     return new_st, [], "", synthetic_bar
 
@@ -1574,6 +1374,34 @@ def _load_bars_for_codes(
     return out, meta
 
 
+def _confirmed_suspensions(
+    ledger_db: Path | None,
+    as_of_day: str,
+    codes: Sequence[str],
+    supplied: Mapping[str, Sequence[str]] | None,
+) -> dict[str, frozenset[str]]:
+    """Recover only explicit, dated confirmations from immutable snapshots (including older ledgers)."""
+    confirmed: dict[str, set[str]] = {}
+    if ledger_db is not None and ledger_db.is_file():
+        with closing(sqlite3.connect(ledger_db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='forward_market_snapshots'").fetchone():
+                for as_of, raw in db.execute(
+                    "SELECT as_of_day, metadata_json FROM forward_market_snapshots WHERE as_of_day<=?",
+                    (as_of_day,),
+                ):
+                    for day, suspended in json.loads(raw).get("suspended", {}).items():
+                        if day <= as_of:
+                            confirmed.setdefault(day, set()).update(suspended)
+    for day, suspended in (supplied or {}).items():
+        if day <= as_of_day:
+            confirmed.setdefault(day, set()).update(suspended)
+    return {
+        day: frozenset(suspended.intersection(codes))
+        for day, suspended in sorted(confirmed.items())
+        if suspended.intersection(codes) and is_official_session(date.fromisoformat(day))
+    }
+
+
 def build_market_snapshot(
     codes: Sequence[str],
     *,
@@ -1584,6 +1412,7 @@ def build_market_snapshot(
     bars_override: Mapping[str, Sequence[OhlcvBar]] | None = None,
     policy_ctx_override: ASharePolicyContext | None = None,
     suspended_by_day: Mapping[str, Sequence[str]] | None = None,
+    ledger_db: Path | None = None,
 ) -> MarketSnapshot:
     """Load an immutable market snapshot ONCE for all codes, strictly excluding future/intraday bars."""
     cur = ensure_shanghai(now)
@@ -1606,10 +1435,7 @@ def build_market_snapshot(
         if policy_ctx_override is not None
         else load_ashare_policy_context(history_db)
     )
-    susp_norm = {
-        str(d): frozenset(str(c) for c in cs)
-        for d, cs in (suspended_by_day or {}).items()
-    }
+    susp_norm = _confirmed_suspensions(ledger_db, max_visible_day, codes, suspended_by_day)
 
     bars_by_code: dict[str, tuple[OhlcvBar, ...]] = {}
     per_code_meta: dict[str, dict[str, object]] = {}
@@ -1627,8 +1453,23 @@ def build_market_snapshot(
                 continue
             seen_days.add(b.timestamp)
             filtered.append(b)
+        if susp_norm:
+            by_day = {b.timestamp: b for b in filtered}
+            for day, suspended in susp_norm.items():
+                if code not in suspended:
+                    continue
+                if day in by_day and by_day[day].volume > 0:
+                    raise ValueError(f"{code} 在 {day} 有成交量，与已确认停牌记录冲突")
+                # Require the immediately preceding session, including consecutive confirmed halts.
+                prior = by_day.get(previous_official_session(day))
+                if prior is not None and math.isfinite(prior.close) and prior.close > 0:
+                    by_day[day] = _frozen_bar(prior, day)
+            filtered = [by_day[day] for day in sorted(by_day)]
         bars_by_code[code] = tuple(filtered)
-        share_days = [b.timestamp for b in filtered if b.shares is not None and b.shares > 0]
+        share_days = [
+            b.timestamp for b in filtered
+            if b.shares is not None and b.shares > 0 and code not in susp_norm.get(b.timestamp, ())
+        ]
         last_share_day = share_days[-1] if share_days else ""
         if last_share_day:
             all_share_days.append(last_share_day)
@@ -1768,15 +1609,15 @@ def _query_batch_rows_for_day(
             f"SELECT {key_col}, strategy_id, rule_version, code FROM {table} WHERE {key_col} GLOB ? AND {day_col}=? ORDER BY {key_col} ASC",
             (LEGACY_KEY_GLOB, day),
         ).fetchall()
-    prefix = f"{batch.batch_id}:%"
+    prefix = f"{batch.batch_id}:"
     return db.execute(
-        f"SELECT {key_col}, strategy_id, rule_version, code FROM {table} WHERE {key_col} LIKE ? AND {day_col}=? ORDER BY {key_col} ASC",
+        f"SELECT {key_col}, strategy_id, rule_version, code FROM {table} WHERE instr({key_col}, ?) = 1 AND {day_col}=? ORDER BY {key_col} ASC",
         (prefix, day),
     ).fetchall()
 
 
 def _find_latest_complete_day(db: sqlite3.Connection, batch: BatchManifest) -> str:
-    """Return the latest trading day D >= batch.started_day where all expected states & settlements are verified."""
+    """Stop at the first missing or invalid session, even if later rows exist."""
     latest = batch.started_day
     if batch.is_legacy_key_format:
         cand_days = [
@@ -1787,32 +1628,28 @@ def _find_latest_complete_day(db: sqlite3.Connection, batch: BatchManifest) -> s
             ).fetchall()
         ]
     else:
-        prefix = f"{batch.batch_id}:%"
+        prefix = f"{batch.batch_id}:"
         cand_days = [
             str(r[0])
             for r in db.execute(
-                "SELECT DISTINCT target_day FROM forward_settlements WHERE settle_key LIKE ? AND target_day > ? ORDER BY target_day ASC",
+                "SELECT DISTINCT target_day FROM forward_settlements WHERE instr(settle_key, ?) = 1 AND target_day > ? ORDER BY target_day ASC",
                 (prefix, batch.started_day),
             ).fetchall()
         ]
+    protocols = {rule.strategy_id: rule.protocol_sha256 for rule in batch.rules}
     for day in cand_days:
-        expected = batch.expected_keys_for_day(day)
-        exp_storage = {k.storage_key(legacy_format=batch.is_legacy_key_format): k for k in expected}
-        settle_rows = _query_batch_rows_for_day(db, "forward_settlements", "target_day", "settle_key", batch, day)
-        state_rows = _query_batch_rows_for_day(db, "forward_states", "as_of_day", "state_key", batch, day)
-        settle_map = {str(r[0]): (str(r[1]), int(r[2]), str(r[3])) for r in settle_rows}
-        state_map = {str(r[0]): (str(r[1]), int(r[2]), str(r[3])) for r in state_rows}
-        if len(settle_rows) != len(exp_storage) or len(state_rows) != len(exp_storage):
+        try:
+            if day != next_official_session(latest):
+                break
+        except CalendarUnavailable:
+            # Also used when reporting an unavailable calendar year.
             break
-        ok = True
-        for sk, ek in exp_storage.items():
-            if settle_map.get(sk) != (ek.strategy_id, ek.rule_version, ek.code):
-                ok = False
-                break
-            if state_map.get(sk) != (ek.strategy_id, ek.rule_version, ek.code):
-                ok = False
-                break
-        if not ok:
+        expected = batch.expected_keys_for_day(day)
+        _, _, _, plan_issues = _inspect_day_plans(db, batch, day, latest, expected, protocols)
+        if plan_issues:
+            break
+        settles, _, issues = _inspect_existing_settlements(db, batch, day, expected, protocols)
+        if issues or len(settles) != len(expected):
             break
         latest = day
     return latest
@@ -1887,9 +1724,9 @@ def _inspect_day_plans(
             """SELECT plan_key, signal_day, target_day, strategy_id, rule_version, code, protocol_sha256,
                       signal_close, orders_json, plan_digest, created_at
                FROM forward_plans
-               WHERE plan_key LIKE ? AND target_day=?
+               WHERE instr(plan_key, ?) = 1 AND target_day=?
                ORDER BY plan_key ASC""",
-            (f"{batch.batch_id}:%", target_day),
+            (f"{batch.batch_id}:", target_day),
         ).fetchall()
 
     exp_by_storage = {k.storage_key(legacy_format=batch.is_legacy_key_format): k for k in expected}
@@ -2057,7 +1894,7 @@ def _inspect_existing_settlements(
     if batch.is_legacy_key_format:
         rows = db.execute(
             """SELECT settle_key, signal_day, target_day, strategy_id, rule_version, code, protocol_sha256,
-                      bar_close, fill_count, day_fees, end_equity
+                      bar_close, fill_count, day_fees, end_equity, fills_json
                FROM forward_settlements
                WHERE settle_key GLOB ? AND target_day=?
                ORDER BY settle_key ASC""",
@@ -2066,17 +1903,29 @@ def _inspect_existing_settlements(
     else:
         rows = db.execute(
             """SELECT settle_key, signal_day, target_day, strategy_id, rule_version, code, protocol_sha256,
-                      bar_close, fill_count, day_fees, end_equity
+                      bar_close, fill_count, day_fees, end_equity, fills_json
                FROM forward_settlements
-               WHERE settle_key LIKE ? AND target_day=?
+               WHERE instr(settle_key, ?) = 1 AND target_day=?
                ORDER BY settle_key ASC""",
-            (f"{batch.batch_id}:%", target_day),
+            (f"{batch.batch_id}:", target_day),
         ).fetchall()
     exp_by_storage = {k.storage_key(legacy_format=batch.is_legacy_key_format): k for k in expected}
     found: dict[str, dict[str, object]] = {}
     extra_keys: list[str] = []
     issues: list[dict[str, object]] = []
-    for sk, sig_d, tgt_d, sid, ver, code, proto, bar_close, fc, dfee, end_eq in rows:
+    prev_day = previous_official_session(target_day)
+    settle_keys = {str(row[0]) for row in rows}
+    # An orphaned state cannot be repaired with INSERT on this append-only ledger.
+    for sk, *_ in _query_batch_rows_for_day(db, "forward_states", "as_of_day", "state_key", batch, target_day):
+        if sk not in settle_keys:
+            if sk not in exp_by_storage:
+                extra_keys.append(sk)
+            issues.append({
+                "code": "state_without_settlement",
+                "key": exp_by_storage[sk].canonical_label() if sk in exp_by_storage else sk,
+                "message": f"收盘状态缺少对应结算行: {sk}",
+            })
+    for sk, sig_d, tgt_d, sid, ver, code, proto, bar_close, fc, dfee, end_eq, fills_json in rows:
         sk_s = str(sk)
         if sk_s not in exp_by_storage:
             extra_keys.append(sk_s)
@@ -2089,6 +1938,13 @@ def _inspect_existing_settlements(
             )
             continue
         ek = exp_by_storage[sk_s]
+        if str(sig_d) != prev_day:
+            issues.append({
+                "code": "settlement_signal_day_mismatch",
+                "key": ek.canonical_label(),
+                "message": f"结算信号日 {sig_d} 与上一交易日 {prev_day} 不符",
+            })
+            continue
         if str(sid) != ek.strategy_id or int(ver) != ek.rule_version or str(code) != ek.code:
             issues.append(
                 {
@@ -2119,7 +1975,42 @@ def _inspect_existing_settlements(
             )
             continue
         st_obj, st_eq = st_loaded
+        prev_sk = ExpectedKey(ek.batch_id, ek.strategy_id, ek.rule_version, ek.code, prev_day).storage_key(
+            legacy_format=batch.is_legacy_key_format
+        )
+        prev_loaded = _load_state_by_key(db, prev_sk)
+        if (
+            prev_loaded is None
+            or prev_loaded[0].as_of_day != prev_day
+            or st_obj.as_of_day != target_day
+            or any(
+                (st.strategy_id, st.rule_version, st.code) != (ek.strategy_id, ek.rule_version, ek.code)
+                for st in (prev_loaded[0], st_obj)
+            )
+            or st_obj.active_days != prev_loaded[0].active_days + 1
+        ):
+            issues.append({
+                "code": "settlement_state_mismatch",
+                "key": ek.canonical_label(),
+                "message": f"结算行与前后交易日状态不连续: {sk_s}",
+            })
+            continue
+        prev_st = prev_loaded[0]
         cons_err = _validate_state_conservation(st_obj, float(bar_close), st_eq)
+        try:
+            fills = json.loads(fills_json)
+            if (
+                not isinstance(fills, list)
+                or len(fills) != int(fc)
+                or abs(round(sum(float(f["fee"]) for f in fills), 2) - float(dfee)) > 0.001
+                or st_obj.trade_count != prev_st.trade_count + int(fc)
+                or abs(st_obj.total_fees - prev_st.total_fees - float(dfee)) > 0.001
+            ):
+                cons_err = "成交明细、笔数或费用不一致"
+            else:
+                cons_err = cons_err or _validate_settlement_cashflow(prev_st, st_obj, fills, float(bar_close))
+        except (TypeError, ValueError, KeyError, OverflowError):
+            cons_err = "成交明细格式异常"
         if cons_err or abs(round(st_eq, 2) - round(float(end_eq), 2)) > 0.05:
             issues.append(
                 {
@@ -2254,6 +2145,29 @@ def _dispatch_report_alert(
             )
 
 
+def _initial_plan_days(
+    snap: MarketSnapshot,
+    batch_id: str,
+    codes: Sequence[str],
+    rules: Sequence[tuple[str, int, str, str]],
+    now: datetime,
+) -> tuple[str, str]:
+    last_days = {snap.bars_by_code[c][-1].timestamp if snap.bars_by_code.get(c) else "" for c in codes}
+    if len(last_days) != 1 or "" in last_days:
+        raise RuntimeError(f"初始化各标的最新行情日不一致或缺失: {sorted(last_days)}")
+    started_day = next(iter(last_days))
+    target_day = next_official_session(started_day)
+    if now >= plan_witness_deadline(target_day):
+        raise RuntimeError(f"初始化时间({now.isoformat(timespec='seconds')})已晚于目标日 {target_day} 开盘窗口，拒绝倒填计划")
+    expected = [ExpectedKey(batch_id, sid, version, code, target_day) for sid, version, _, _ in rules for code in codes]
+    issues = _check_lagged_shares_ready(
+        snap, expected, previous_official_session(started_day), strict_lagged_shares=True,
+    )
+    if issues:
+        raise RuntimeError(f"首次计划滞后份额未齐，暂停初始化。{issues[0]['message']}")
+    return started_day, target_day
+
+
 def cmd_init(
     ledger_db: Path,
     research_db: Path,
@@ -2273,6 +2187,7 @@ def cmd_init(
     snap = build_market_snapshot(
         codes,
         as_of_day=as_of,
+        ledger_db=ledger_db,
         now=cur,
         fetch=fetch,
         history_db=history_db,
@@ -2284,16 +2199,13 @@ def cmd_init(
         with closing(sqlite3.connect(ledger_db)) as db:
             db.execute("BEGIN IMMEDIATE")
             init_ledger_schema(db)
-            _record_market_snapshot(db, snap)
-            last_days = {snap.bars_by_code[c][-1].timestamp for c in codes if snap.bars_by_code.get(c)}
-            if len(last_days) != 1:
-                raise RuntimeError(f"初始化各标的最新行情日不一致或缺失: {sorted(last_days)}")
-            started_day = next(iter(last_days))
-            target_day = next_official_session(started_day)
-            if cur >= plan_witness_deadline(target_day):
-                raise RuntimeError(f"初始化时间({stamp})已晚于目标日 {target_day} 开盘窗口，拒绝倒填计划")
             run_id = f"pf-{stamp[:19].replace(':', '')}"
-            if db.execute("SELECT COUNT(*) FROM forward_runs").fetchone()[0] == 0:
+            _, target_day = _initial_plan_days(snap, run_id, codes, FROZEN_RULES, cur)
+            _record_market_snapshot(db, snap)
+            prior = db.execute("SELECT protocol_sha256, codes_json FROM forward_runs LIMIT 1").fetchone()
+            if prior and (prior[0] != hashes["protocol_sha256"] or sorted(json.loads(prior[1])) != sorted(codes)):
+                raise RuntimeError("旧台账协议或标的池不同，保留原库并指定新 --ledger 起跑")
+            if prior is None:
                 db.execute(
                     "INSERT INTO forward_runs VALUES(?,?,?,?,?,?,?,?)",
                     (
@@ -2367,8 +2279,8 @@ def cmd_init_comparison_batch(
 
     Preserves any existing legacy track untouched; all keys are isolated under `{batch_id}:...`.
     """
-    if not batch_id or batch_id[0].isdigit():
-        raise ValueError(f"比较批次ID必须以字母开头以与旧键隔离: {batch_id!r}")
+    if not batch_id or not batch_id[0].isalpha() or ":" in batch_id or "\x00" in batch_id:
+        raise ValueError("比较批次 ID 须以字母开头且不能包含键分隔符")
     rule_ids = [r[0] for r in rules]
     _core_hashes, proto_by_rule = verify_protocols_for_rules(research_db, rule_ids)
     cur = ensure_shanghai(now)
@@ -2377,6 +2289,7 @@ def cmd_init_comparison_batch(
     snap = build_market_snapshot(
         codes,
         as_of_day=as_of,
+        ledger_db=ledger_db,
         now=cur,
         fetch=fetch,
         history_db=history_db,
@@ -2390,14 +2303,8 @@ def cmd_init_comparison_batch(
             init_ledger_schema(db)
             if db.execute("SELECT 1 FROM forward_batches WHERE batch_id=?", (batch_id,)).fetchone():
                 raise RuntimeError(f"比较批次已存在，禁止覆盖: {batch_id}")
+            started_day, target_day = _initial_plan_days(snap, batch_id, codes, rules, cur)
             _record_market_snapshot(db, snap)
-            last_days = {snap.bars_by_code[c][-1].timestamp for c in codes if snap.bars_by_code.get(c)}
-            if len(last_days) != 1:
-                raise RuntimeError(f"初始化比较批次各标的最新行情日不一致或缺失: {sorted(last_days)}")
-            started_day = next(iter(last_days))
-            target_day = next_official_session(started_day)
-            if cur >= plan_witness_deadline(target_day):
-                raise RuntimeError(f"初始化时间({stamp})已晚于目标日 {target_day} 开盘窗口，拒绝倒填计划")
 
             rule_specs = [
                 BatchRuleSpec(
@@ -2531,6 +2438,7 @@ def run_daily_cycle(
     do_plan: bool = True,
     json_out: Path | None = None,
     preloaded_snapshot: MarketSnapshot | None = None,
+    preloaded_snapshot_error: str | None = None,
     lock_already_held: bool = False,
 ) -> ReconciliationReport:
     """Atomic, reconciled daily cycle: single lock, single immutable snapshot, 5-stage verification."""
@@ -2548,20 +2456,15 @@ def run_daily_cycle(
                 _record_reconciliation(db, report)
             _dispatch_report_alert(db, active_notifier, report)
         if json_out is not None and ledger_db.is_file():
-            prev_payload: dict[str, object] | None = None
-            if json_out.is_file():
-                try:
-                    prev_payload = json.loads(json_out.read_text(encoding="utf-8"))
-                except Exception:
-                    prev_payload = None
             payload = export_status_json(
                 ledger_db,
                 research_db,
                 eff_codes,
                 batch_id=batch_id,
                 reconciliation=report,
-                previous_payload=prev_payload,
+                previous_payload=_read_status_json(json_out),
                 now=cur,
+                history_db=history_db,
             )
             atomic_write_json(json_out, payload)
         return report
@@ -2737,10 +2640,13 @@ def run_daily_cycle(
 
             def _ensure_snapshot() -> MarketSnapshot:
                 nonlocal snapshot
+                if preloaded_snapshot_error is not None:
+                    raise RuntimeError(preloaded_snapshot_error)
                 if snapshot is None:
                     snapshot = build_market_snapshot(
                         eff_codes,
                         as_of_day=due_day,
+                        ledger_db=ledger_db,
                         now=cur,
                         fetch=fetch,
                         history_db=history_db,
@@ -2753,44 +2659,21 @@ def run_daily_cycle(
                 return snapshot
 
             # Stage 1..4: settle each pending due session chronologically
-            if do_settle and pending_days:
-                try:
-                    snap = _ensure_snapshot()
-                except Exception as exc:
-                    target_first = pending_days[0]
-                    dl = remediation_deadline(target_first)
-                    is_expired = cur >= dl
-                    retries = _count_waiting_retries(db, batch.batch_id, target_first) + (0 if is_expired else 1)
-                    rep = ReconciliationReport(
-                        status="blocked" if is_expired else "waiting",
-                        exit_code=EXIT_BLOCKED if is_expired else EXIT_WAITING,
-                        batch_id=batch.batch_id,
-                        due_day=target_first,
-                        latest_complete_day=latest_complete,
-                        expected_count=len(batch.expected_keys_for_day(target_first)),
-                        settled_count=0,
-                        trade_fill_count=0,
-                        next_plan_day=next_official_session(target_first),
-                        next_plan_expected=len(batch.expected_keys_for_day(next_official_session(target_first))),
-                        next_plan_actual=0,
-                        missing_keys=tuple(k.canonical_label() for k in batch.expected_keys_for_day(target_first)),
-                        extra_keys=(),
-                        issues=(
-                            {
-                                "code": "data_fetch_failed",
-                                "key": target_first,
-                                "message": sanitize_public_text(f"行情加载异常({type(exc).__name__}): {exc}"),
-                            },
-                        ),
-                        next_retry_at="" if is_expired else compute_next_retry_at(target_first, cur),
-                        retry_count=retries,
-                        snapshot_id="",
-                        snapshot_digest="",
-                        checked_at=stamp,
-                        recovery_steps=("检查行情源与历史库可用性后人工核查并恢复",) if is_expired else (),
-                    )
-                    return _finalize_and_maybe_export(db, rep, eff_codes)
-
+            if pending_days:
+                # --through-day limits new work, not the search for an immutable later balance.
+                key_pattern = LEGACY_KEY_GLOB if batch.is_legacy_key_format else f"{batch.batch_id}:"
+                later_records = False
+                for table, day_col, key_col in (
+                    ("forward_settlements", "target_day", "settle_key"),
+                    ("forward_states", "as_of_day", "state_key"),
+                ):
+                    match_key = f"{key_col} GLOB ?" if batch.is_legacy_key_format else f"instr({key_col}, ?) = 1"
+                    if db.execute(
+                        f"SELECT 1 FROM {table} WHERE {day_col}>? AND {match_key} LIMIT 1",
+                        (pending_days[0], key_pattern),
+                    ).fetchone():
+                        later_records = True
+                        break
                 for t_day in pending_days:
                     prev_day = previous_official_session(t_day)
                     exp_t = batch.expected_keys_for_day(t_day)
@@ -2803,10 +2686,38 @@ def run_daily_cycle(
                     existing_settles, se_extra, se_issues = _inspect_existing_settlements(
                         db, batch, t_day, exp_t, proto_by_rule
                     )
-                    structural_issues = st_issues + pl_issues + se_issues
-                    if structural_issues:
+                    remaining_keys = [
+                        ek
+                        for ek in exp_t
+                        if ek.storage_key(legacy_format=batch.is_legacy_key_format) not in existing_settles
+                    ]
+                    issues = st_issues + pl_issues + se_issues
+                    if later_records:
+                        issues.append({
+                            "code": "settlement_day_gap",
+                            "key": t_day,
+                            "message": f"{t_day} 未完整对账且已有后续交易日记录，禁止跨日续接",
+                        })
+                    # Inspect the ledger first. A data outage must not mask a known conflict.
+                    blocked = bool(issues) or cur >= remediation_deadline(t_day)
+                    if not issues and not do_settle:
+                        issues.append({
+                            "code": "unsettled_due_day",
+                            "key": t_day,
+                            "message": f"应结日 {t_day} 尚未完成结算",
+                        })
+                    if not issues:
+                        try:
+                            snap = _ensure_snapshot()
+                        except Exception as exc:
+                            issues.append({
+                                "code": "data_fetch_failed",
+                                "key": t_day,
+                                "message": sanitize_public_text(f"行情加载异常({type(exc).__name__}): {exc}"),
+                            })
+                    if issues:
                         # Record forward_break if pre-placed plan is missing after witness window
-                        if pl_missing and cur >= plan_witness_deadline(t_day):
+                        if do_settle and pl_missing and cur >= plan_witness_deadline(t_day):
                             with db:
                                 _record_batch_event(
                                     db,
@@ -2817,9 +2728,12 @@ def run_daily_cycle(
                                     {"missing_plans": pl_missing},
                                     stamp,
                                 )
+                        missing = set(st_missing + pl_missing)
+                        if se_issues or later_records or not (st_issues or pl_issues):
+                            missing.update(ek.canonical_label() for ek in remaining_keys)
                         rep = ReconciliationReport(
-                            status="blocked",
-                            exit_code=EXIT_BLOCKED,
+                            status="blocked" if blocked else "waiting",
+                            exit_code=EXIT_BLOCKED if blocked else EXIT_WAITING,
                             batch_id=batch.batch_id,
                             due_day=t_day,
                             latest_complete_day=latest_complete,
@@ -2829,23 +2743,18 @@ def run_daily_cycle(
                             next_plan_day=next_official_session(t_day),
                             next_plan_expected=len(exp_next),
                             next_plan_actual=0,
-                            missing_keys=tuple(sorted(set(st_missing + pl_missing))),
+                            missing_keys=tuple(sorted(missing)),
                             extra_keys=tuple(sorted(set(st_extra + pl_extra + se_extra))),
-                            issues=tuple(structural_issues),
-                            next_retry_at="",
-                            retry_count=_count_waiting_retries(db, batch.batch_id, t_day),
-                            snapshot_id=snap.snapshot_id,
-                            snapshot_digest=snap.bars_digest,
+                            issues=tuple(issues),
+                            next_retry_at="" if blocked else compute_next_retry_at(t_day, cur),
+                            retry_count=_count_waiting_retries(db, batch.batch_id, t_day) + (0 if blocked else 1),
+                            snapshot_id=snapshot.snapshot_id if snapshot else "",
+                            snapshot_digest=snapshot.bars_digest if snapshot else "",
                             checked_at=stamp,
-                            recovery_steps=("核查前序状态、预挂计划及既有结算冲突；缺计划严禁事后补造，须隔离断档并另开批次",),
+                            recovery_steps=("核查行情、前序状态、预挂计划及既有结算冲突，缺计划须隔离断档并另开批次",) if blocked else (),
                         )
                         return _finalize_and_maybe_export(db, rep, eff_codes)
 
-                    remaining_keys = [
-                        ek
-                        for ek in exp_t
-                        if ek.storage_key(legacy_format=batch.is_legacy_key_format) not in existing_settles
-                    ]
                     if remaining_keys:
                         # Validate market data & lagged shares for ALL remaining keys BEFORE committing
                         data_issues: list[dict[str, object]] = []
@@ -2937,9 +2846,14 @@ def run_daily_cycle(
 
                             meta = classify_security(ek.code)
                             prev_eq = old_st.equity_at(bars_before[-1].close)
-                            new_st, fills, cross_event = settle_one_session(
-                                old_st, bars_before, target_bar, snap.policy_ctx, meta
-                            )
+                            try:
+                                new_st, fills, cross_event = settle_one_session(
+                                    old_st, bars_before, target_bar, snap.policy_ctx, meta,
+                                    recorded_plan=plan_row,
+                                )
+                            except PlanConflict as exc:
+                                data_issues.append({"code": "plan_drift", "key": ek.canonical_label(), "message": str(exc)})
+                                continue
                             cf_err = _validate_settlement_cashflow(old_st, new_st, fills, target_bar.close)
                             if cf_err:
                                 data_issues.append({"code": "settlement_conservation_error", "key": ek.canonical_label(), "message": cf_err})
@@ -2979,7 +2893,7 @@ def run_daily_cycle(
                                             continue
                                         q5_suspended.add(ek.code)
                                         prev_b = bb[-1]
-                                        tb = OhlcvBar(ek.code, t_day, prev_b.close, prev_b.close, prev_b.close, prev_b.close, 0.0, 0.0, prev_b.shares)
+                                        tb = _frozen_bar(prev_b, t_day)
                                     else:
                                         missing_data_keys.append(ek.canonical_label())
                                         data_issues.append(
@@ -3026,16 +2940,31 @@ def run_daily_cycle(
                                     "extra_meta": old_st.extra_meta_dict(),
                                 }
                             if q5_ok:
-                                q5_res = settle_q005_sessions(
-                                    strategy_id="Q005_MOMENTUM_ROTATION",
-                                    codes=[ek.code for ek in q5_all_keys],
-                                    states_by_code=q5_states_in,
-                                    bars_before_by_code=q5_bars_before,
-                                    target_bars_by_code=q5_target_bars,
-                                    metas_by_code=q5_metas,
-                                    exec_cfg=ExecutionConfig(strict=True),
-                                    suspended_codes=frozenset(q5_suspended),
-                                )
+                                try:
+                                    q5_res = settle_q005_sessions(
+                                        strategy_id="Q005_MOMENTUM_ROTATION",
+                                        codes=[ek.code for ek in q5_all_keys],
+                                        states_by_code=q5_states_in,
+                                        bars_before_by_code=q5_bars_before,
+                                        target_bars_by_code=q5_target_bars,
+                                        metas_by_code=q5_metas,
+                                        exec_cfg=ExecutionConfig(strict=True),
+                                        suspended_codes=frozenset(q5_suspended),
+                                        recorded_plans={
+                                            key.code: plans_map[key.storage_key(legacy_format=batch.is_legacy_key_format)]
+                                            for key in q5_all_keys
+                                        },
+                                    )
+                                except RotationDataGap as exc:
+                                    for key in q5_all_keys:
+                                        missing_data_keys.append(key.canonical_label())
+                                        data_issues.append({"code": "rotation_data_gap", "key": key.canonical_label(), "message": str(exc)})
+                                    q5_ok = False
+                                except PlanConflict as exc:
+                                    conflict = next(key for key in q5_all_keys if key.code == exc.code)
+                                    data_issues.append({"code": "plan_drift", "key": conflict.canonical_label(), "message": str(exc)})
+                                    q5_ok = False
+                            if q5_ok:
                                 rem_codes = {ek.code for ek in q005_remaining}
                                 for ek in q5_all_keys:
                                     if ek.code not in rem_codes:
@@ -3087,7 +3016,10 @@ def run_daily_cycle(
                                         trade_count=old_st.trade_count + len(fills),
                                         total_fees=round(old_st.total_fees + day_fees, 4),
                                         positive_wins=tuple(res["positive_wins"]),  # type: ignore[arg-type]
-                                        extra_meta_json=json.dumps({"q005": res["q005_meta"]}, sort_keys=True, ensure_ascii=False),
+                                        extra_meta_json=json.dumps(
+                                            {"q005": res["q005_meta"], **({"suspended_day": t_day} if ek.code in q5_suspended else {})},
+                                            sort_keys=True, ensure_ascii=False,
+                                        ),
                                     )
                                     cf_err = _validate_settlement_cashflow(old_st, new_st, fills, tb.close)
                                     if cf_err:
@@ -3097,7 +3029,7 @@ def run_daily_cycle(
                                     prepared_rows.append((ek, new_st, tb, fills, cross_event, prev_eq, new_eq, day_fees))
 
                         if data_issues:
-                            hard_codes = {"signal_close_mismatch", "prev_state_conservation_error", "settlement_conservation_error"}
+                            hard_codes = {"plan_drift", "signal_close_mismatch", "prev_state_conservation_error", "settlement_conservation_error"}
                             has_hard = any(str(it["code"]) in hard_codes for it in data_issues)
                             is_expired = cur >= remediation_deadline(t_day)
                             is_blocked = has_hard or is_expired
@@ -3193,40 +3125,6 @@ def run_daily_cycle(
                         return _finalize_and_maybe_export(db, rep, eff_codes)
 
             # Stage 5: verify or generate next-day plans for `next_plan_day = next_official_session(latest_complete)`
-            # First check if settle was skipped (do_settle=False) and due_day is still unsettled
-            if latest_complete < due_day:
-                exp_unsettled = batch.expected_keys_for_day(due_day)
-                existing_s, _, _ = _inspect_existing_settlements(
-                    db, batch, due_day, exp_unsettled, proto_by_rule
-                )
-                is_expired = cur >= remediation_deadline(due_day)
-                rep = ReconciliationReport(
-                    status="blocked" if is_expired else "waiting",
-                    exit_code=EXIT_BLOCKED if is_expired else EXIT_WAITING,
-                    batch_id=batch.batch_id,
-                    due_day=due_day,
-                    latest_complete_day=latest_complete,
-                    expected_count=len(exp_unsettled),
-                    settled_count=len(existing_s),
-                    trade_fill_count=sum(int(v["fill_count"]) for v in existing_s.values()),
-                    next_plan_day=next_official_session(due_day),
-                    next_plan_expected=len(batch.expected_keys_for_day(next_official_session(due_day))),
-                    next_plan_actual=0,
-                    missing_keys=tuple(
-                        ek.canonical_label()
-                        for ek in exp_unsettled
-                        if ek.storage_key(legacy_format=batch.is_legacy_key_format) not in existing_s
-                    ),
-                    extra_keys=(),
-                    issues=({"code": "unsettled_due_day", "key": due_day, "message": f"应结日 {due_day} 尚未完成结算"},),
-                    next_retry_at="" if is_expired else compute_next_retry_at(due_day, cur),
-                    retry_count=_count_waiting_retries(db, batch.batch_id, due_day) + (0 if is_expired else 1),
-                    snapshot_id=snapshot.snapshot_id if snapshot else "",
-                    snapshot_digest=snapshot.bars_digest if snapshot else "",
-                    checked_at=stamp,
-                )
-                return _finalize_and_maybe_export(db, rep, eff_codes)
-
             next_plan_day = next_official_session(latest_complete)
             exp_next = batch.expected_keys_for_day(next_plan_day)
             existing_next_plans, next_missing, next_extra, next_plan_issues = _inspect_day_plans(
@@ -3352,30 +3250,14 @@ def run_daily_cycle(
                     for ek in single_next_keys:
                         bars = snap.bars_by_code.get(ek.code, ())
                         if not bars or bars[-1].timestamp != latest_complete:
-                            if snap.is_confirmed_suspended(ek.code, latest_complete) and bars and bars[-1].timestamp < latest_complete:
-                                prev_b = bars[-1]
-                                bars = bars + (
-                                    OhlcvBar(
-                                        ek.code,
-                                        latest_complete,
-                                        prev_b.close,
-                                        prev_b.close,
-                                        prev_b.close,
-                                        prev_b.close,
-                                        0.0,
-                                        0.0,
-                                        prev_b.shares,
-                                    ),
-                                )
-                            else:
-                                plan_issues.append(
-                                    {
-                                        "code": "plan_bar_missing",
-                                        "key": ek.canonical_label(),
-                                        "message": f"生成次日计划缺失 {ek.code} 在 {latest_complete} 的收盘行情",
-                                    }
-                                )
-                                continue
+                            plan_issues.append(
+                                {
+                                    "code": "plan_bar_missing",
+                                    "key": ek.canonical_label(),
+                                    "message": f"生成次日计划缺失 {ek.code} 在 {latest_complete} 的收盘行情",
+                                }
+                            )
+                            continue
                         st_sk = ExpectedKey(
                             ek.batch_id, ek.strategy_id, ek.rule_version, ek.code, latest_complete
                         ).storage_key(legacy_format=batch.is_legacy_key_format)
@@ -3403,19 +3285,11 @@ def run_daily_cycle(
                         for ek in q5_all_next:
                             bars = snap.bars_by_code.get(ek.code, ())
                             if not bars or bars[-1].timestamp != latest_complete:
-                                if snap.is_confirmed_suspended(ek.code, latest_complete) and bars and bars[-1].timestamp < latest_complete:
-                                    prev_b = bars[-1]
-                                    bars = bars + (
-                                        OhlcvBar(
-                                            ek.code, latest_complete, prev_b.close, prev_b.close, prev_b.close, prev_b.close, 0.0, 0.0, prev_b.shares
-                                        ),
-                                    )
-                                else:
-                                    plan_issues.append(
-                                        {"code": "plan_bar_missing", "key": ek.canonical_label(), "message": f"Q005 生成次日计划缺失 {ek.code} 在 {latest_complete} 行情，整组等待"}
-                                    )
-                                    q5_plan_ok = False
-                                    continue
+                                plan_issues.append(
+                                    {"code": "plan_bar_missing", "key": ek.canonical_label(), "message": f"Q005 生成次日计划缺失 {ek.code} 在 {latest_complete} 行情，整组等待"}
+                                )
+                                q5_plan_ok = False
+                                continue
                             st_sk = ExpectedKey(
                                 ek.batch_id, ek.strategy_id, ek.rule_version, ek.code, latest_complete
                             ).storage_key(legacy_format=batch.is_legacy_key_format)
@@ -3436,17 +3310,20 @@ def run_daily_cycle(
                                 "extra_meta": st_obj.extra_meta_dict(),
                             }
                         if q5_plan_ok:
-                            q5_plans_map = compute_q005_plans(
-                                strategy_id="Q005_MOMENTUM_ROTATION",
-                                codes=[ek.code for ek in q5_all_next],
-                                states_by_code=q5_states_map,
-                                bars_by_code=q5_bars_map,
-                                target_day=next_plan_day,
-                                decimals_by_code=q5_dec_map,
-                            )
-                            rem_q5_codes = {ek.code for ek in q5_next_keys}
-                            for ek in q5_all_next:
-                                if ek.code in rem_q5_codes:
+                            try:
+                                q5_plans_map = compute_q005_plans(
+                                    strategy_id="Q005_MOMENTUM_ROTATION",
+                                    codes=[ek.code for ek in q5_all_next],
+                                    states_by_code=q5_states_map,
+                                    bars_by_code=q5_bars_map,
+                                    target_day=next_plan_day,
+                                    decimals_by_code=q5_dec_map,
+                                )
+                            except RotationDataGap as exc:
+                                for ek in q5_next_keys:
+                                    plan_issues.append({"code": "rotation_data_gap", "key": ek.canonical_label(), "message": str(exc)})
+                            else:
+                                for ek in q5_next_keys:
                                     prepared_plans.append((ek, q5_plans_map[ek.code]))
 
                 if plan_issues:
@@ -3489,22 +3366,40 @@ def run_daily_cycle(
                             stamp,
                             plan_key=pk,
                         )
-                    db.commit()
+                    # Verify before committing. A failed append must leave planning retryable.
+                    verified, missing, extra, next_plan_issues = _inspect_day_plans(
+                        db, batch, next_plan_day, latest_complete, exp_next, proto_by_rule
+                    )
+                    if next_plan_issues:
+                        db.rollback()
+                    else:
+                        db.commit()
+                        existing_next_plans, next_missing, next_extra = verified, missing, extra
                 except Exception:
                     db.rollback()
                     raise
 
-                existing_next_plans, next_missing, next_extra, _ = _inspect_day_plans(
-                    db, batch, next_plan_day, latest_complete, exp_next, proto_by_rule
-                )
-
-            # Final count of settlements & real trade fills on due_day (if due_day > started_day)
+            # Only an explicit settle-only command may finish before next-day planning.
+            final_issues = [] if do_settle and not do_plan else list(next_plan_issues)
+            final_missing = list(next_missing)
+            final_extra = list(next_extra)
             if due_day > batch.started_day:
-                settles_due, _, _ = _inspect_existing_settlements(
+                settles_due, se_extra, se_issues = _inspect_existing_settlements(
                     db, batch, due_day, expected_due, proto_by_rule
                 )
                 settled_cnt = len(settles_due)
                 trade_fills = sum(int(v["fill_count"]) for v in settles_due.values())
+                final_issues.extend(se_issues)
+                final_extra.extend(se_extra)
+                if settled_cnt != len(expected_due):
+                    final_missing.extend(
+                        ek.canonical_label() for ek in expected_due
+                        if ek.storage_key(legacy_format=batch.is_legacy_key_format) not in settles_due
+                    )
+                    final_issues.append({
+                        "code": "settlement_incomplete", "key": due_day,
+                        "message": f"应结日 {due_day} 仅核验通过 {settled_cnt}/{len(expected_due)} 条结算",
+                    })
             else:
                 settled_cnt = 0
                 trade_fills = 0
@@ -3517,9 +3412,18 @@ def run_daily_cycle(
                 and not next_missing
             )
             final_status = "not_due" if is_not_due else "complete"
+            exit_code = EXIT_COMPLETE
+            if final_issues:
+                retryable = (
+                    not do_plan and not do_settle
+                    and all(issue["code"] == "missing_plan" for issue in final_issues)
+                    and cur < remediation_deadline(latest_complete)
+                )
+                final_status = "waiting" if retryable else "blocked"
+                exit_code = EXIT_WAITING if retryable else EXIT_BLOCKED
             rep = ReconciliationReport(
                 status=final_status,
-                exit_code=EXIT_COMPLETE,
+                exit_code=exit_code,
                 batch_id=batch.batch_id,
                 due_day=due_day,
                 latest_complete_day=latest_complete,
@@ -3529,19 +3433,57 @@ def run_daily_cycle(
                 next_plan_day=next_plan_day,
                 next_plan_expected=len(exp_next),
                 next_plan_actual=len(existing_next_plans),
-                missing_keys=tuple(next_missing),
-                extra_keys=tuple(next_extra),
-                issues=(),
-                next_retry_at="",
-                retry_count=_count_waiting_retries(db, batch.batch_id, due_day),
+                missing_keys=tuple(sorted(set(final_missing))),
+                extra_keys=tuple(sorted(set(final_extra))),
+                issues=tuple(final_issues),
+                next_retry_at=compute_next_retry_at(latest_complete, cur) if exit_code == EXIT_WAITING else "",
+                retry_count=_count_waiting_retries(db, batch.batch_id, due_day) + int(exit_code == EXIT_WAITING),
                 snapshot_id=snapshot.snapshot_id if snapshot else "",
                 snapshot_digest=snapshot.bars_digest if snapshot else "",
                 checked_at=stamp,
+                recovery_steps=("核查结算及次日计划差异，禁止开盘后补造计划",) if exit_code == EXIT_BLOCKED else (),
             )
             return _finalize_and_maybe_export(db, rep, eff_codes)
     finally:
         if not lock_already_held:
             lock.release()
+
+
+def _read_status_json(path: Path) -> dict[str, object] | None:
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _combined_report(reports: Sequence[ReconciliationReport]) -> ReconciliationReport:
+    """Expose the worst status, the common completion date and totals across active batches."""
+    if len(reports) == 1:
+        return reports[0]
+    ordered = sorted(reports, key=lambda r: r.exit_code, reverse=True)
+    worst = ordered[0]
+    return replace(
+        worst,
+        batch_id="all",
+        due_day=max(r.due_day for r in reports),
+        latest_complete_day=min(r.latest_complete_day for r in reports),
+        expected_count=sum(r.expected_count for r in reports),
+        settled_count=sum(r.settled_count for r in reports),
+        trade_fill_count=sum(r.trade_fill_count for r in reports),
+        next_plan_day=max(r.next_plan_day for r in reports),
+        next_plan_expected=sum(r.next_plan_expected for r in reports),
+        next_plan_actual=sum(r.next_plan_actual for r in reports),
+        missing_keys=tuple(k for r in ordered for k in r.missing_keys),
+        extra_keys=tuple(k for r in ordered for k in r.extra_keys),
+        issues=tuple(
+            {**issue, "message": f"{r.batch_id} · {issue.get('message', '')}"}
+            for r in ordered for issue in r.issues
+        ),
+        next_retry_at=min((r.next_retry_at for r in reports if r.next_retry_at), default=""),
+        retry_count=max(r.retry_count for r in reports),
+        recovery_steps=tuple(dict.fromkeys(s for r in ordered for s in r.recovery_steps)),
+    )
 
 
 def run_all_batches(
@@ -3558,6 +3500,7 @@ def run_all_batches(
     strict_lagged_shares: bool = True,
     notifier: AlertNotifier | None = None,
     json_out: Path | None = None,
+    reconcile_only: bool = False,
 ) -> list[ReconciliationReport]:
     """Run all active batches sequentially in one process sharing a SINGLE immutable MarketSnapshot."""
     cur = ensure_shanghai(now)
@@ -3587,24 +3530,28 @@ def run_all_batches(
                 )
             ]
         union_codes = sorted({c for b in batches for c in b.codes})
-        due = through_day or expected_due_day(cur)
         shared_snap: MarketSnapshot | None = None
-        try:
-            shared_snap = build_market_snapshot(
-                union_codes,
-                as_of_day=due,
-                now=cur,
-                fetch=fetch,
-                history_db=history_db,
-                bars_override=bars_override,
-                policy_ctx_override=policy_ctx_override,
-                suspended_by_day=suspended_by_day,
-            )
-        except Exception:
-            shared_snap = None
+        snapshot_error = None
+        if not reconcile_only:
+            try:
+                due = through_day or expected_due_day(cur)
+                shared_snap = build_market_snapshot(
+                    union_codes,
+                    as_of_day=due,
+                    ledger_db=ledger_db,
+                    now=cur,
+                    fetch=fetch,
+                    history_db=history_db,
+                    bars_override=bars_override,
+                    policy_ctx_override=policy_ctx_override,
+                    suspended_by_day=suspended_by_day,
+                )
+            except Exception as exc:
+                # Each batch that actually needs data must see the same failed attempt.
+                snapshot_error = sanitize_public_text(f"{type(exc).__name__}: {exc}")
 
         reports: list[ReconciliationReport] = []
-        for idx, b in enumerate(batches):
+        for b in batches:
             rep = run_daily_cycle(
                 ledger_db,
                 research_db,
@@ -3619,14 +3566,137 @@ def run_all_batches(
                 suspended_by_day=suspended_by_day,
                 strict_lagged_shares=strict_lagged_shares,
                 notifier=notifier,
-                json_out=json_out if idx == 0 else None,
+                do_settle=not reconcile_only,
+                do_plan=not reconcile_only,
                 preloaded_snapshot=shared_snap,
+                preloaded_snapshot_error=snapshot_error,
                 lock_already_held=True,
             )
             reports.append(rep)
+        if json_out is not None:
+            payload = export_status_json(
+                ledger_db, research_db, union_codes, batch_reports=reports,
+                previous_payload=_read_status_json(json_out), now=cur, history_db=history_db,
+            )
+            atomic_write_json(json_out, payload)
         return reports
     finally:
         lock.release()
+
+
+def _watchdog_batch(
+    db: sqlite3.Connection, batch: BatchManifest, cur: datetime, due_day: str, next_day: str,
+) -> ReconciliationReport:
+    latest = _find_latest_complete_day(db, batch)
+    expected = batch.expected_keys_for_day(due_day) if due_day > batch.started_day else []
+    next_keys = batch.expected_keys_for_day(next_day)
+    deadline = datetime.combine(
+        date.fromisoformat(due_day),
+        datetime.min.time().replace(hour=WATCHDOG_EVENING_DEADLINE_HHMM[0], minute=WATCHDOG_EVENING_DEADLINE_HHMM[1]),
+        tzinfo=cur.tzinfo,
+    )
+    issues: list[dict[str, object]] = []
+    missing: list[str] = []
+    extra: list[str] = []
+    next_count = 0
+    stored = _latest_reconciliation_from_db(db, batch.batch_id)
+    blocked = False
+    if stored and stored.exit_code != EXIT_COMPLETE and stored.latest_complete_day >= latest:
+        blocked = stored.exit_code == EXIT_BLOCKED
+        issues.extend(stored.issues or ({"code": "batch_unhealthy", "key": batch.batch_id, "message": "最近一次批次对账未通过"},))
+    if db.execute(
+        "SELECT 1 FROM forward_batch_events WHERE batch_id=? AND event_type='forward_break' LIMIT 1",
+        (batch.batch_id,),
+    ).fetchone():
+        blocked = True
+        issues.append({"code": "forward_break", "key": batch.batch_id, "message": "批次存在未隔离的前瞻中断"})
+    if latest < due_day:
+        if cur >= deadline:
+            missing.extend(k.canonical_label() for k in expected)
+            issues.append({
+                "code": "stale_settlement", "key": due_day,
+                "message": f"应结日 {due_day} 逾期未完成，最近完整日 {latest}",
+            })
+    else:
+        plans, missing, extra, plan_issues = _inspect_day_plans(
+            db, batch, next_day, due_day, next_keys, {r.strategy_id: r.protocol_sha256 for r in batch.rules},
+        )
+        next_count = len(plans)
+        invalid = [i for i in plan_issues if i["code"] != "missing_plan"]
+        if invalid:
+            blocked = True
+            issues.extend(invalid)
+        if missing and cur >= deadline:
+            issues.append({
+                "code": "missing_next_plans", "key": next_day,
+                "message": f"次日 {next_day} 预挂计划不完整({next_count}/{len(next_keys)})",
+            })
+    if issues:
+        blocked = blocked or cur >= remediation_deadline(due_day)
+        status = "blocked" if blocked else "waiting"
+    else:
+        before_close = not is_official_session(cur.date()) or (cur.hour, cur.minute) < CLOSE_CUTOFF_HHMM
+        status = "not_due" if before_close or latest < due_day or missing else "complete"
+    return ReconciliationReport(
+        status=status, exit_code=EXIT_BLOCKED if blocked else EXIT_WAITING if issues else EXIT_COMPLETE,
+        batch_id=batch.batch_id, due_day=due_day, latest_complete_day=latest,
+        expected_count=len(expected), settled_count=len(expected) if latest >= due_day else 0,
+        trade_fill_count=stored.trade_fill_count if stored and stored.due_day == due_day else 0,
+        next_plan_day=next_day, next_plan_expected=len(next_keys), next_plan_actual=next_count,
+        missing_keys=tuple(missing), extra_keys=tuple(extra), issues=tuple(issues),
+        next_retry_at=compute_next_retry_at(due_day, cur) if issues and not blocked else "",
+        retry_count=_count_waiting_retries(db, batch.batch_id, due_day),
+        snapshot_id="", snapshot_digest="", checked_at=cur.isoformat(timespec="seconds"),
+        recovery_steps=("检查定时任务与采集日志，必要时人工介入",) if blocked else (),
+    )
+
+
+def _published_json_issue(
+    path: Path, public: dict[str, object] | None, reports: Sequence[ReconciliationReport],
+    *, confirming_repair: bool,
+) -> dict[str, object] | None:
+    """Compare the served artifact with the ledger independently of the timer's deadline."""
+    overall = _combined_report(reports)
+    if not path.is_file():
+        return {"code": "json_missing", "key": overall.due_day, "message": "公开状态文件缺失"}
+    if public is None:
+        return {"code": "json_corrupt", "key": overall.due_day, "message": "公开状态文件损坏或不可解析"}
+    stale = {"code": "published_json_stale", "key": overall.due_day, "message": "公开状态与台账日期或批次不一致"}
+    if public.get("latest_complete_day") != overall.latest_complete_day:
+        return stale
+    if overall.latest_complete_day >= overall.due_day and public.get("due_day") != overall.due_day:
+        return stale
+    if overall.exit_code != EXIT_COMPLETE:
+        return None  # Report the underlying batch fault, even when its frozen board is older.
+    summaries = public.get("batch_reports")
+    boards = public.get("leaderboards")
+    selected = public.get("leaderboard")
+    if (
+        not isinstance(summaries, dict) or not isinstance(boards, dict) or not isinstance(selected, dict)
+        or public.get("primary_batch_id") != reports[0].batch_id
+        or selected.get("batch_id") != reports[-1].batch_id
+        or selected != boards.get(reports[-1].batch_id)
+        or set(summaries) != {r.batch_id for r in reports}
+    ):
+        return stale
+    if not confirming_repair and (
+        public.get("state") not in ("ok", "complete", "not_due")
+        or public.get("integrity_state") not in ("ok", "complete", "not_due")
+        or public.get("stale")
+    ):
+        return stale
+    for r in reports:
+        summary = summaries.get(r.batch_id)
+        board = boards.get(r.batch_id)
+        if (
+            not isinstance(summary, dict) or not isinstance(board, dict)
+            or summary.get("latest_complete_day") != r.latest_complete_day
+            or board.get("batch_id") != r.batch_id
+            or (not board.get("retained_snapshot") and board.get("latest_complete_day") != r.latest_complete_day)
+            or (not confirming_repair and summary.get("exit_code") != EXIT_COMPLETE)
+        ):
+            return {**stale, "key": r.batch_id}
+    return None
 
 
 def cmd_watchdog(
@@ -3634,214 +3704,76 @@ def cmd_watchdog(
     research_db: Path,
     *,
     json_path: Path | None = None,
+    published_json: Path | None = None,
+    history_db: Path | None = None,
     now: datetime | None = None,
     notifier: AlertNotifier | None = None,
 ) -> ReconciliationReport:
-    """Independent staleness & missed-timer watchdog; detects skipped runs even if main timer never fired."""
+    """Check every active batch and the actual published file, writing only to the staging path."""
     cur = ensure_shanghai(now)
-    stamp = cur.isoformat(timespec="seconds")
     active_notifier = notifier or LogOnlyNotifier()
 
-    if not ledger_db.is_file():
+    def failure(batch_id: str, code: str, message: str) -> ReconciliationReport:
         return ReconciliationReport(
-            status="blocked",
-            exit_code=EXIT_BLOCKED,
-            batch_id="missing_ledger",
-            due_day=cur.date().isoformat(),
-            latest_complete_day="",
-            expected_count=0,
-            settled_count=0,
-            trade_fill_count=0,
-            next_plan_day="",
-            next_plan_expected=0,
-            next_plan_actual=0,
-            missing_keys=(),
-            extra_keys=(),
-            issues=({"code": "ledger_missing", "key": "", "message": "巡检未发现纸面台账库"},),
-            next_retry_at="",
-            retry_count=0,
-            snapshot_id="",
-            snapshot_digest="",
-            checked_at=stamp,
-            recovery_steps=("检查台账存储卷与定时任务状态",),
+            status="blocked", exit_code=EXIT_BLOCKED, batch_id=batch_id, due_day=cur.date().isoformat(),
+            latest_complete_day="", expected_count=0, settled_count=0, trade_fill_count=0,
+            next_plan_day="", next_plan_expected=0, next_plan_actual=0, missing_keys=(), extra_keys=(),
+            issues=({"code": code, "key": "", "message": sanitize_public_text(message)},),
+            next_retry_at="", retry_count=0, snapshot_id="", snapshot_digest="",
+            checked_at=cur.isoformat(timespec="seconds"), recovery_steps=("检查台账存储卷与定时任务状态",),
         )
 
-    with closing(sqlite3.connect(ledger_db)) as db:
+    if not ledger_db.is_file():
+        return failure("missing_ledger", "ledger_missing", "巡检未发现纸面台账库")
+
+    with SingleWriterLock(ledger_db.with_suffix(ledger_db.suffix + ".lock")), closing(sqlite3.connect(ledger_db)) as db:
         with db:
             init_ledger_schema(db)
-        batch = _load_active_batch(db)
-        if batch is None:
-            return ReconciliationReport(
-                status="blocked",
-                exit_code=EXIT_BLOCKED,
-                batch_id="uninitialized",
-                due_day=cur.date().isoformat(),
-                latest_complete_day="",
-                expected_count=0,
-                settled_count=0,
-                trade_fill_count=0,
-                next_plan_day="",
-                next_plan_expected=0,
-                next_plan_actual=0,
-                missing_keys=(),
-                extra_keys=(),
-                issues=({"code": "batch_missing", "key": "", "message": "台账缺少批次清单"},),
-                next_retry_at="",
-                retry_count=0,
-                snapshot_id="",
-                snapshot_digest="",
-                checked_at=stamp,
-            )
-
+        batches = _load_all_batches(db)
+        if not batches:
+            return failure("uninitialized", "batch_missing", "台账缺少批次清单")
         try:
             due_day = expected_due_day(cur)
             next_day = next_official_session(due_day)
-            today_is_open = is_official_session(cur.date())
+            reports = [_watchdog_batch(db, b, cur, due_day, next_day) for b in batches]
         except CalendarUnavailable as exc:
-            rep = ReconciliationReport(
-                status="blocked",
-                exit_code=EXIT_BLOCKED,
-                batch_id=batch.batch_id,
-                due_day=cur.date().isoformat(),
-                latest_complete_day=_find_latest_complete_day(db, batch),
-                expected_count=0,
-                settled_count=0,
-                trade_fill_count=0,
-                next_plan_day="",
-                next_plan_expected=0,
-                next_plan_actual=0,
-                missing_keys=(),
-                extra_keys=(),
-                issues=({"code": "calendar_unavailable", "key": "", "message": sanitize_public_text(str(exc))},),
-                next_retry_at="",
-                retry_count=0,
-                snapshot_id="",
-                snapshot_digest="",
-                checked_at=stamp,
+            reports = [
+                replace(failure(b.batch_id, "calendar_unavailable", str(exc)),
+                        latest_complete_day=_find_latest_complete_day(db, b))
+                for b in batches
+            ]
+
+        path = published_json or json_path
+        public = _read_status_json(path) if path else None
+        previous = _read_status_json(json_path) if json_path and json_path != path else public
+        confirming_repair = bool(public and public.get("watchdog_publication_pending") and previous == public)
+        overall = _combined_report(reports)
+        issue = _published_json_issue(path, public, reports, confirming_repair=confirming_repair) if path else None
+        publication_only = bool(issue and overall.exit_code == EXIT_COMPLETE)
+        if issue:
+            blocked = overall.exit_code == EXIT_BLOCKED or cur >= remediation_deadline(overall.due_day)
+            reports[0] = replace(
+                reports[0], status="blocked" if blocked else "waiting",
+                exit_code=EXIT_BLOCKED if blocked else EXIT_WAITING,
+                issues=(*reports[0].issues, issue),
+                next_retry_at="" if blocked else compute_next_retry_at(overall.due_day, cur),
             )
-            _dispatch_report_alert(db, active_notifier, rep)
-            return rep
+            overall = _combined_report(reports)
 
-        latest_complete = _find_latest_complete_day(db, batch)
-        exp_due = batch.expected_keys_for_day(due_day)
-        exp_next = batch.expected_keys_for_day(next_day)
-        issues: list[dict[str, object]] = []
-
-        # Determine whether due_day is actually past the evening expected completion deadline (21:30 on due_day)
-        evening_deadline = datetime.combine(
-            date.fromisoformat(due_day),
-            datetime.min.time().replace(hour=WATCHDOG_EVENING_DEADLINE_HHMM[0], minute=WATCHDOG_EVENING_DEADLINE_HHMM[1]),
-            tzinfo=cur.tzinfo,
-        )
-        overdue = latest_complete < due_day and cur >= evening_deadline
-        if overdue:
-            issues.append(
-                {
-                    "code": "stale_settlement",
-                    "key": due_day,
-                    "message": f"独立巡检发现应结日 {due_day} 逾期未完成(最近完整日 {latest_complete}，可能定时器漏跑或数据迟到)",
-                }
+        for report in reports:
+            _dispatch_report_alert(db, active_notifier, report)
+        if json_path and (overall.exit_code != EXIT_COMPLETE or confirming_repair):
+            # A failed publication with a healthy ledger can stage the current
+            # snapshot immediately. Clear the warning only after it is visible.
+            payload = export_status_json(
+                ledger_db, research_db, list(batches[0].codes), batch_reports=reports,
+                previous_payload=None if publication_only else previous, now=cur, history_db=history_db,
             )
-
-        # Also check published JSON freshness if path provided
-        if json_path is not None:
-            if not json_path.is_file():
-                issues.append({"code": "json_missing", "key": due_day, "message": "公开状态文件缺失"})
-            else:
-                try:
-                    jdata = json.loads(json_path.read_text(encoding="utf-8"))
-                    j_latest = str(jdata.get("latest_complete_day") or "")
-                    if overdue and j_latest < due_day:
-                        issues.append(
-                            {
-                                "code": "published_json_stale",
-                                "key": due_day,
-                                "message": f"公开状态文件陈旧(latest_complete_day={j_latest or '无'} < {due_day})",
-                            }
-                        )
-                except Exception:
-                    issues.append({"code": "json_corrupt", "key": due_day, "message": "公开状态文件损坏或不可解析"})
-
-        # Check next-day plans exist when due_day is settled
-        next_plans_cnt = 0
-        if latest_complete >= due_day:
-            next_p_day = next_official_session(latest_complete)
-            next_rows = _query_batch_rows_for_day(db, "forward_plans", "target_day", "plan_key", batch, next_p_day)
-            next_plans_cnt = len(next_rows)
-            if next_plans_cnt < len(batch.expected_keys_for_day(next_p_day)) and cur >= evening_deadline:
-                issues.append(
-                    {
-                        "code": "missing_next_plans",
-                        "key": next_p_day,
-                        "message": f"次日 {next_p_day} 预挂计划不完整({next_plans_cnt}/{len(batch.expected_keys_for_day(next_p_day))})",
-                    }
-                )
-
-        if issues:
-            is_expired = cur >= remediation_deadline(due_day)
-            rep = ReconciliationReport(
-                status="blocked" if is_expired else "waiting",
-                exit_code=EXIT_BLOCKED if is_expired else EXIT_WAITING,
-                batch_id=batch.batch_id,
-                due_day=due_day,
-                latest_complete_day=latest_complete,
-                expected_count=len(exp_due),
-                settled_count=0 if latest_complete < due_day else len(exp_due),
-                trade_fill_count=0,
-                next_plan_day=next_day,
-                next_plan_expected=len(exp_next),
-                next_plan_actual=next_plans_cnt,
-                missing_keys=(due_day,) if overdue else (),
-                extra_keys=(),
-                issues=tuple(issues),
-                next_retry_at="" if is_expired else compute_next_retry_at(due_day, cur),
-                retry_count=_count_waiting_retries(db, batch.batch_id, due_day),
-                snapshot_id="",
-                snapshot_digest="",
-                checked_at=stamp,
-                recovery_steps=("检查 systemd timer 与采集日志，必要时人工介入",) if is_expired else (),
-            )
-            _dispatch_report_alert(db, active_notifier, rep)
-            if json_path is not None:
-                prev_payload = None
-                if json_path.is_file():
-                    try:
-                        prev_payload = json.loads(json_path.read_text(encoding="utf-8"))
-                    except Exception:
-                        prev_payload = None
-                payload = export_status_json(
-                    ledger_db,
-                    research_db,
-                    list(batch.codes),
-                    reconciliation=rep,
-                    previous_payload=prev_payload,
-                    now=cur,
-                )
-                atomic_write_json(json_path, payload)
-            return rep
-
-        is_not_due = (not today_is_open) or ((cur.hour, cur.minute) < CLOSE_CUTOFF_HHMM)
-        return ReconciliationReport(
-            status="not_due" if is_not_due else "complete",
-            exit_code=EXIT_COMPLETE,
-            batch_id=batch.batch_id,
-            due_day=due_day,
-            latest_complete_day=latest_complete,
-            expected_count=len(exp_due) if due_day > batch.started_day else 0,
-            settled_count=len(exp_due) if latest_complete >= due_day and due_day > batch.started_day else 0,
-            trade_fill_count=0,
-            next_plan_day=next_day,
-            next_plan_expected=len(exp_next),
-            next_plan_actual=next_plans_cnt,
-            missing_keys=(),
-            extra_keys=(),
-            issues=(),
-            next_retry_at="",
-            retry_count=_count_waiting_retries(db, batch.batch_id, due_day),
-            snapshot_id="",
-            snapshot_digest="",
-            checked_at=stamp,
-        )
+            if publication_only:
+                payload["watchdog_publication_pending"] = True
+                payload["last_complete_published_at"] = (previous or {}).get("last_complete_published_at", "")
+            atomic_write_json(json_path, payload)
+        return overall
 
 
 def cmd_settle(
@@ -3982,38 +3914,115 @@ def render_status(ledger_db: Path, research_db: Path, codes: Sequence[str]) -> s
     return "\n".join(lines) + "\n"
 
 
-def _latest_reconciliation_from_db(db: sqlite3.Connection) -> dict[str, object] | None:
-    has_tbl = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_reconciliations'"
-    ).fetchone()
-    if has_tbl is None:
-        return None
+def _latest_reconciliation_from_db(
+    db: sqlite3.Connection, batch_id: str,
+) -> ReconciliationReport | None:
+    """Never borrow the last written report from a different batch."""
     row = db.execute(
-        """SELECT checked_at, batch_id, due_day, status, exit_code, expected_count, settled_count,
+        """SELECT checked_at, due_day, status, exit_code, expected_count, settled_count,
                   trade_fill_count, next_plan_expected, next_plan_actual, latest_complete_day,
-                  issues_json, next_retry_at, retry_count
-           FROM forward_reconciliations
-           ORDER BY rowid DESC LIMIT 1"""
+                  issues_json, next_retry_at, retry_count, snapshot_id
+           FROM forward_reconciliations WHERE batch_id=?
+           ORDER BY rowid DESC LIMIT 1""",
+        (batch_id,),
     ).fetchone()
     if row is None:
         return None
-    issues = json.loads(row[11]) if row[11] else []
-    return {
-        "checked_at": str(row[0]),
-        "batch_id": str(row[1]),
-        "due_day": str(row[2]),
-        "status": str(row[3]),
-        "exit_code": int(row[4]),
-        "expected_count": int(row[5]),
-        "settled_count": int(row[6]),
-        "trade_fill_count": int(row[7]),
-        "next_plan_expected": int(row[8]),
-        "next_plan_actual": int(row[9]),
-        "latest_complete_day": str(row[10]),
-        "issues": issues,
-        "next_retry_at": str(row[12]),
-        "retry_count": int(row[13]),
-    }
+    issues = tuple(json.loads(row[10] or "[]"))
+    try:
+        next_day = next_official_session(str(row[1]))
+    except CalendarUnavailable:
+        next_day = ""
+    return ReconciliationReport(
+        checked_at=str(row[0]), batch_id=batch_id, due_day=str(row[1]),
+        status=str(row[2]), exit_code=int(row[3]), expected_count=int(row[4]),
+        settled_count=int(row[5]), trade_fill_count=int(row[6]),
+        next_plan_day=next_day, next_plan_expected=int(row[7]), next_plan_actual=int(row[8]),
+        latest_complete_day=str(row[9]), issues=issues, next_retry_at=str(row[11]),
+        retry_count=int(row[12]), snapshot_id=str(row[13]), snapshot_digest="",
+        missing_keys=tuple(str(i["key"]) for i in issues if i.get("key")), extra_keys=(),
+    )
+
+
+def _publication_reports(
+    db: sqlite3.Connection, batches: Sequence[BatchManifest],
+    supplied: Sequence[ReconciliationReport], cur: datetime,
+) -> list[ReconciliationReport]:
+    """Use in-memory results first, then each batch's own persisted reconciliation."""
+    by_id = {r.batch_id: r for r in supplied}
+    for b in batches:
+        if b.batch_id not in by_id:
+            stored = _latest_reconciliation_from_db(db, b.batch_id)
+            if stored is not None:
+                by_id[b.batch_id] = stored
+    try:
+        # Re-exporting yesterday's JSON must not reset the clock for today's
+        # settlement. Only an explicit cycle/replay can supply a historical date.
+        due = max((r.due_day for r in supplied), default="") or expected_due_day(cur)
+        next_day = next_official_session(due)
+    except CalendarUnavailable:
+        due, next_day = cur.date().isoformat(), ""
+    reports = []
+    for b in batches:
+        report = by_id.get(b.batch_id)
+        if report is not None and not supplied and report.exit_code == EXIT_COMPLETE:
+            # A saved success can precede a failed export or restored partial ledger.
+            # Read-only exports recheck the current evidence instead of replaying it.
+            if _find_latest_complete_day(db, b) < due:
+                report = None
+            elif next_day:
+                verified, missing, extra, faults = _inspect_day_plans(
+                    db, b, next_day, due, b.expected_keys_for_day(next_day),
+                    {r.strategy_id: r.protocol_sha256 for r in b.rules},
+                )
+                if faults:
+                    blocked = any(f["code"] != "missing_plan" for f in faults) or cur >= remediation_deadline(due)
+                    report = replace(
+                        report, status="blocked" if blocked else "waiting",
+                        exit_code=EXIT_BLOCKED if blocked else EXIT_WAITING, next_plan_actual=len(verified),
+                        missing_keys=tuple(missing), extra_keys=tuple(extra), issues=tuple(faults),
+                    )
+        if report is not None and (report.due_day == due or report.exit_code != EXIT_COMPLETE):
+            if report.exit_code == EXIT_COMPLETE and (
+                report.settled_count != report.expected_count
+                or report.next_plan_actual != report.next_plan_expected or report.missing_keys
+            ):
+                # 'settle' may succeed in isolation without a next-day plan.
+                # That does not imply the full daily pipeline is complete.
+                expired = not next_day or cur >= remediation_deadline(due)
+                report = replace(
+                    report, status="blocked" if expired else "waiting",
+                    exit_code=EXIT_BLOCKED if expired else EXIT_WAITING,
+                    issues=({"code": "incomplete_cycle", "key": b.batch_id,
+                             "message": "结算或次日计划未齐，尚未完成整批对账"},),
+                )
+            reports.append(report)
+            continue
+        # A newly registered batch may have no reconciliation yet. Its initial
+        # states do not count as settlements, nor do they validate a later day.
+        latest = _find_latest_complete_day(db, b)
+        count = len(b.expected_keys_for_day(due)) if due > b.started_day else 0
+        behind = latest < due
+        plans, missing, extra, faults = _inspect_day_plans(
+            db, b, next_day, due, b.expected_keys_for_day(next_day),
+            {r.strategy_id: r.protocol_sha256 for r in b.rules},
+        ) if next_day else ({}, [], [], [{"code": "calendar_unavailable", "key": due, "message": "缺少交易日历"}])
+        incomplete = behind or bool(faults)
+        blocked = not next_day or (incomplete and cur >= remediation_deadline(due)) or any(
+            fault["code"] != "missing_plan" for fault in faults
+        )
+        reports.append(ReconciliationReport(
+            status="blocked" if blocked else "waiting" if incomplete else "complete",
+            exit_code=EXIT_BLOCKED if blocked else EXIT_WAITING if incomplete else EXIT_COMPLETE, batch_id=b.batch_id,
+            due_day=due, latest_complete_day=latest, expected_count=count,
+            settled_count=0 if behind else count, trade_fill_count=0,
+            next_plan_day=next_day, next_plan_expected=len(b.expected_keys_for_day(next_day)),
+            next_plan_actual=len(plans), missing_keys=tuple(missing), extra_keys=tuple(extra),
+            issues=({"code": "stale_settlement", "key": due, "message": "批次尚未完成当日对账"},) if behind else tuple(faults),
+            next_retry_at="", retry_count=0, snapshot_id="", snapshot_digest="",
+            checked_at=cur.isoformat(timespec="seconds"),
+        ))
+    return reports
 
 
 def export_status_json(
@@ -4025,6 +4034,7 @@ def export_status_json(
     run_state: str | None = None,
     error_note: str = "",
     reconciliation: ReconciliationReport | None = None,
+    batch_reports: Sequence[ReconciliationReport] = (),
     previous_payload: Mapping[str, object] | None = None,
     now: datetime | None = None,
     history_db: Path | None = None,
@@ -4046,18 +4056,19 @@ def export_status_json(
     slots: list[dict[str, object]] = []
     pending_orders: list[dict[str, object]] = []
     recent_settlements: list[dict[str, object]] = []
-    db_rec: dict[str, object] | None = None
     inferred_latest_day = ""
     all_batches_list: list[BatchManifest] = []
+    reports = list(batch_reports)
+    if reconciliation is not None:
+        reports.append(reconciliation)
 
     with closing(sqlite3.connect(ledger_db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        db_rec = _latest_reconciliation_from_db(db)
         batch = None
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_batches'").fetchone():
             batch = _load_active_batch(db, batch_id=batch_id)
             all_batches_list = _load_all_batches(db)
         if batch is not None:
-            inferred_latest_day = _find_latest_complete_day(db, batch)
+            reports = _publication_reports(db, [batch] if batch_id else all_batches_list, reports, cur)
             active_rules = [(r.strategy_id, r.rule_version, r.role, r.label) for r in batch.rules]
             eff_codes = list(batch.codes)
         else:
@@ -4075,8 +4086,8 @@ def export_status_json(
                     continue
                 if batch is not None and not batch.is_legacy_key_format:
                     eq_row = db.execute(
-                        "SELECT equity FROM forward_states WHERE state_key LIKE ? AND strategy_id=? AND rule_version=? AND code=? ORDER BY as_of_day DESC LIMIT 1",
-                        (f"{batch.batch_id}:%", sid, ver, code),
+                        "SELECT equity FROM forward_states WHERE instr(state_key, ?) = 1 AND strategy_id=? AND rule_version=? AND code=? ORDER BY as_of_day DESC LIMIT 1",
+                        (f"{batch.batch_id}:", sid, ver, code),
                     ).fetchone()
                 else:
                     eq_row = db.execute(
@@ -4123,9 +4134,9 @@ def export_status_json(
                 """SELECT p.signal_day, p.target_day, p.code, p.strategy_id, p.signal_close, p.ma40, p.summary, p.plan_digest, p.orders_json
                    FROM forward_plans p
                    LEFT JOIN forward_settlements s ON s.settle_key = p.plan_key
-                   WHERE p.plan_key LIKE ? AND s.settle_key IS NULL
+                   WHERE instr(p.plan_key, ?) = 1 AND s.settle_key IS NULL
                    ORDER BY p.target_day ASC, p.code ASC, p.strategy_id DESC""",
-                (f"{batch.batch_id}:%",),
+                (f"{batch.batch_id}:",),
             ).fetchall()
         else:
             pending = db.execute(
@@ -4161,10 +4172,10 @@ def export_status_json(
             recent = db.execute(
                 """SELECT target_day, code, strategy_id, bar_close, fill_count, day_return_pct, end_equity, ma40_cross_event
                    FROM forward_settlements
-                   WHERE settle_key LIKE ?
+                   WHERE instr(settle_key, ?) = 1
                    ORDER BY target_day DESC, code ASC, strategy_id DESC
                    LIMIT 15""",
-                (f"{batch.batch_id}:%",),
+                (f"{batch.batch_id}:",),
             ).fetchall()
         else:
             recent = db.execute(
@@ -4191,7 +4202,8 @@ def export_status_json(
                 }
             )
 
-    if reconciliation is not None:
+    if reports:
+        reconciliation = _combined_report(reports)
         integrity_state = reconciliation.status
         due_day = reconciliation.due_day
         latest_complete_day = reconciliation.latest_complete_day
@@ -4215,32 +4227,6 @@ def export_status_json(
         snapshot_digest = reconciliation.snapshot_digest[:16] if reconciliation.snapshot_digest else ""
         recovery_steps = [sanitize_public_text(s) for s in reconciliation.recovery_steps]
         clean_err = sanitize_public_text(error_note or (issues[0]["message"] if issues else ""))
-    elif db_rec is not None:
-        integrity_state = str(db_rec["status"])
-        due_day = str(db_rec["due_day"])
-        latest_complete_day = str(db_rec["latest_complete_day"])
-        expected_count = int(db_rec["expected_count"])
-        settled_count = int(db_rec["settled_count"])
-        trade_fill_count = int(db_rec["trade_fill_count"])
-        next_plan_day = next_official_session(latest_complete_day) if latest_complete_day else ""
-        next_plan_expected = int(db_rec["next_plan_expected"])
-        next_plan_actual = int(db_rec["next_plan_actual"])
-        raw_issues = db_rec["issues"] if isinstance(db_rec["issues"], list) else []
-        issues = [
-            {
-                "code": str(i.get("code", "")),
-                "key": str(i.get("key", "")),
-                "message": sanitize_public_text(str(i.get("message", ""))),
-            }
-            for i in raw_issues
-            if isinstance(i, dict)
-        ]
-        missing_keys = [i["key"] for i in issues if i["key"]]
-        next_retry_at = str(db_rec["next_retry_at"])
-        retry_count = int(db_rec["retry_count"])
-        snapshot_digest = ""
-        recovery_steps = []
-        clean_err = sanitize_public_text(error_note or (issues[0]["message"] if issues else ""))
     else:
         integrity_state = run_state or "ok"
         try:
@@ -4263,6 +4249,8 @@ def export_status_json(
         clean_err = sanitize_public_text(error_note)
 
     eff_state = run_state if run_state is not None else integrity_state
+    if integrity_state in ("waiting", "blocked", "error"):
+        eff_state = integrity_state
     is_unhealthy = eff_state in ("waiting", "blocked", "error")
     is_stale = is_unhealthy or (bool(due_day) and bool(latest_complete_day) and latest_complete_day < due_day)
 
@@ -4273,7 +4261,8 @@ def export_status_json(
         or ""
     )
 
-    if is_unhealthy and previous_payload:
+    primary_id = batch.batch_id if batch else ""
+    if is_unhealthy and previous_payload and previous_payload.get("primary_batch_id", primary_id) == primary_id:
         prev_slots = previous_payload.get("slots")
         prev_pending = previous_payload.get("pending_orders")
         prev_recent = previous_payload.get("recent_settlements")
@@ -4286,6 +4275,8 @@ def export_status_json(
 
     # Build server-side full-ledger leaderboards for every active batch (never uses LIMIT 15!)
     leaderboards: dict[str, dict[str, object]] = {}
+    old_boards = (previous_payload or {}).get("leaderboards")
+    old_selected = (previous_payload or {}).get("leaderboard")
     eff_hist = history_db if history_db is not None else (DEFAULT_HISTORY_DB if DEFAULT_HISTORY_DB.is_file() else None)
     if all_batches_list:
         with closing(sqlite3.connect(ledger_db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -4300,15 +4291,53 @@ def export_status_json(
                     "min_days": b.min_days,
                 }
                 b_latest = _find_latest_complete_day(db, b)
-                lb = build_batch_leaderboard(
-                    db,
-                    b_dict,
-                    due_day=due_day,
-                    latest_complete_day=b_latest,
-                    csi300_tr_series=csi300_tr_series,
-                    csi300_tr_source=csi300_tr_source,
-                    history_db=eff_hist,
+                try:
+                    lb = build_batch_leaderboard(
+                        db,
+                        b_dict,
+                        due_day=due_day,
+                        latest_complete_day=b_latest,
+                        csi300_tr_series=csi300_tr_series,
+                        csi300_tr_source=csi300_tr_source,
+                        history_db=eff_hist,
+                    )
+                except CalendarUnavailable:
+                    lb = {
+                        "batch_id": b.batch_id, "frozen": True, "windows": {},
+                        "latest_complete_day": b_latest, "due_day": due_day,
+                        "freeze_reasons": [{"code": "calendar_unavailable", "message": "交易日历缺失"}],
+                    }
+                # An index gap outside a complete rolling window only freezes
+                # the affected windows. Ledger faults still freeze every tab.
+                partial_benchmark = (
+                    lb.get("frozen") and any(not w.get("frozen") and w.get("available")
+                                              for w in lb["windows"].values())
                 )
+                if is_unhealthy or (lb.get("frozen") and not partial_benchmark):
+                    previous = old_boards.get(b.batch_id) if isinstance(old_boards, dict) else None
+                    if not previous and isinstance(old_selected, dict) and old_selected.get("batch_id") == b.batch_id:
+                        previous = old_selected
+                    reasons = list(lb.get("freeze_reasons") or [])
+                    if is_unhealthy:
+                        reasons.insert(0, {
+                            "code": "run_unhealthy",
+                            "message": clean_err or "最近一次对账未完成，榜单已冻结",
+                        })
+                    if (
+                        isinstance(previous, dict) and previous.get("batch_id") == b.batch_id
+                        and previous.get("windows") and previous.get("common_days")
+                        and (is_unhealthy or not previous.get("frozen") or previous.get("retained_snapshot"))
+                    ):
+                        lb = {
+                            **previous, "due_day": due_day, "retained_snapshot": True,
+                            "pending_missing_slots": lb.get("pending_missing_slots", 0),
+                        }
+                    lb["frozen"] = True
+                    lb["freeze_reasons"] = reasons
+                    lb["windows"] = {
+                        name: {**window, "frozen": True, "freeze_reasons": reasons}
+                        for name, window in lb["windows"].items()
+                    }
                 leaderboards[b.batch_id] = lb
 
     selected_lb: dict[str, object] | None = None
@@ -4320,24 +4349,9 @@ def export_status_json(
         chosen_id = cmp_batches[-1] if cmp_batches else all_batches_list[0].batch_id
         selected_lb = leaderboards.get(chosen_id)
 
-    if is_unhealthy and previous_payload and isinstance(previous_payload.get("leaderboard"), dict):
-        if selected_lb is None or not selected_lb.get("common_days"):
-            selected_lb = dict(previous_payload["leaderboard"])  # type: ignore[arg-type]
-        if selected_lb is not None:
-            selected_lb = dict(selected_lb)
-            selected_lb["frozen"] = True
-            reasons = list(selected_lb.get("freeze_reasons") or [])
-            if not any(isinstance(r, dict) and r.get("code") == "run_unhealthy" for r in reasons):
-                reasons.insert(
-                    0,
-                    {
-                        "code": "run_unhealthy",
-                        "message": clean_err or "最近一次对账未完成，榜单已冻结并保留上次完整态",
-                    },
-                )
-            selected_lb["freeze_reasons"] = reasons
-
     return {
+        "primary_batch_id": primary_id,
+        "batch_reports": {r.batch_id: r.to_public_dict() for r in reports},
         "generated_at": published_at,
         "published_at": published_at,
         "last_complete_published_at": last_complete_published_at,
@@ -4385,12 +4399,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="观潮纸面前瞻验证台账（只追加、零实盘资金、P0/P1多策略对比）")
     parser.add_argument(
         "command",
-        choices=("init", "init-batch", "freeze-extensions", "plan", "settle", "daily", "status", "export-json", "reconcile", "watchdog"),
+        choices=("init", "init-batch", "freeze-core", "freeze-extensions", "plan", "settle", "daily", "status", "export-json", "reconcile", "watchdog"),
     )
     parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_DB)
     parser.add_argument("--research", type=Path, default=DEFAULT_RESEARCH_DB)
     parser.add_argument("--history-db", type=Path, default=None)
     parser.add_argument("--json-out", type=Path, default=None, help="原子写出状态 JSON 路径")
+    parser.add_argument("--published-json", type=Path, default=None, help="watchdog 只读核对的站点 JSON 路径")
     parser.add_argument("--batch-id", default=None, help="指定验证批次ID（如 cmp-2026-12-25）")
     parser.add_argument("--codes", default=",".join(DEFAULT_CODES))
     parser.add_argument("--through-day", default=None)
@@ -4406,8 +4421,9 @@ def main(argv: list[str] | None = None) -> int:
     notifier = _build_notifier(args.qq_notify)
     strict_shares = not args.no_strict_shares
 
-    if args.command == "freeze-extensions":
-        info = freeze_extension_rules_to_research_db(args.research)
+    if args.command in ("freeze-core", "freeze-extensions"):
+        freeze = freeze_protocol_to_research_db if args.command == "freeze-core" else freeze_extension_rules_to_research_db
+        info = freeze(args.research)
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return EXIT_COMPLETE
     if args.command == "init-batch":
@@ -4496,6 +4512,14 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_BLOCKED
         return EXIT_WAITING
     if args.command == "reconcile":
+        if not args.batch_id:
+            reports = run_all_batches(
+                args.ledger, args.research, through_day=args.through_day, fetch=False, now=now_dt,
+                history_db=args.history_db, strict_lagged_shares=strict_shares, notifier=notifier,
+                json_out=args.json_out, reconcile_only=True,
+            )
+            print(json.dumps([r.to_public_dict() for r in reports], ensure_ascii=False, indent=2))
+            return _combined_report(reports).exit_code
         rep = run_daily_cycle(
             args.ledger,
             args.research,
@@ -4518,24 +4542,21 @@ def main(argv: list[str] | None = None) -> int:
             args.ledger,
             args.research,
             json_path=args.json_out,
+            published_json=args.published_json,
+            history_db=args.history_db,
             now=now_dt,
             notifier=notifier,
         )
         print(json.dumps(rep.to_public_dict(), ensure_ascii=False, indent=2))
         return rep.exit_code
     if args.command == "export-json":
-        prev_payload = None
-        if args.json_out and args.json_out.is_file():
-            try:
-                prev_payload = json.loads(args.json_out.read_text(encoding="utf-8"))
-            except Exception:
-                prev_payload = None
         payload = export_status_json(
             args.ledger,
             args.research,
             codes,
             batch_id=args.batch_id,
-            previous_payload=prev_payload,
+            previous_payload=_read_status_json(args.json_out) if args.json_out else None,
+            history_db=args.history_db,
             now=now_dt,
         )
         if args.json_out:
