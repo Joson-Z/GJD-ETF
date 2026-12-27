@@ -88,6 +88,23 @@ python -m tools.paper_forward init-batch --batch-id cmp-v2 --ledger pf-new/paper
 - `settle` 只负责结算。用 `reconcile` 核对当日结算和次日计划，不补写订单。等待数据返回 75，阻断返回 78。保留原始台账，先核对错误键和源数据，禁止改写原订单。
 - `watchdog --published-json` 直接核对站点文件，`--json-out` 指向待发布文件。运行脚本需要 Bash、Docker、flock 和站点发布权限。部署前用 `systemd-analyze verify` 检查两个 timer，另用 `bash -n deploy/run_paper_forward.sh` 验证换行与语法。备份工具在本地恢复校验成功后才替换当日备份。
 
+### 五策略历史回放与全收益基准
+
+独立服务 `guanchao-paper-forward.service` 以只读方式挂载云端历史库。工作日北京时间 21:10 开始结算，至 23:10 每 10 分钟复核，早间 08:45、09:05、09:10 补查。独立巡检在 08:50、09:15、21:35、23:15 读回站点文件。是否应当结算以交易日历和时间为准。首次计划齐备但还没有共同交易日时，首页列出版本与首日计划进度。五策略批次的 25 条计划含观望或持有；原三策略主卡另外保留 15 条。一次触发不会重复结算同一计划。
+
+部署脚本仅在 `daily` 时启用 `--sync-csi300-tr`，从中证指数官网下载 H00300 日收盘，写入台账旁的 `paper_forward.H00300.json`。按代码、名称、交易日和点位校验，已有点位冲突时保留原文件。基准缺失会暂停对应窗口的正式排名，模拟交易照常独立结算。价格指数 000300 与 ETF 510300 不可替代全收益指数。备份保留独立缓存、台账和冻结研究库，按同批次恢复。
+
+回放使用历史库的一致性副本。可用下列命令复现最近一年的示例，目录 `study` 内先放好 `history.sqlite`。第一条命令单独联网读取全收益基准，已有缓存可跳过。第二条命令只读本地输入，要求新输出路径，既不发布也不发送消息。
+
+```bash
+python -c "from pathlib import Path; from tools.paper_forward_benchmark import sync; sync(Path('study/H00300.json'), '2025-12-25', '2026-12-25', timeout=35)"
+python -m tools.paper_forward_replay --history-db study/history.sqlite --benchmark-file study/H00300.json --base 2025-12-25 --end 2026-12-25 --json-out study/replay-1y.json
+```
+
+基期取 `--base` 当日或之前最近的交易日收盘，省略则按结束日向前一年。至少需要包括基期在内的 41 个预热交易日。策略按信号日生成下一交易日计划，ETF 份额至少滞后一交易日。默认遇到缺行情、缺必需份额或未核实的拆分即中止。只在单独探索时使用 `--allow-missing-shares`，结果会列出缺口。若未指定 `--benchmark-file` 且库中也没有全收益指数，报告将明确列出缺失日期。
+
+主结果与纸面撮合规则一致。`with_dividends` 是另一列收益，按已核实权益登记日持仓计算应收现金，除息日起计入资产，不改变下单资金。跨其他时间段前，先核实新拆分和分红，补齐 `SPLITS` 和 `DIVIDENDS`。详见[上线和回放验收](ai-plan/观潮-五策略前瞻上线与近一年回放验收.md)。
+
 ### QQ 单聊
 
 在 `.env` 设 `PUSH_CHANNEL=qq`，填写 QQ 开放平台的 `QQ_APP_ID` 和 `QQ_APP_SECRET`。在 QQ 打开或扫码添加自己的机器人，允许它主动发送。配对时生成一次性绑定码，等监听命令显示已连接，再把码单独发给该机器人的 QQ 单聊。完成后运行主动发送测试。[QQ 单聊消息文档](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)

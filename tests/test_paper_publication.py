@@ -102,6 +102,28 @@ class PublicationTests(unittest.TestCase):
         stale = pf.export_status_json(self.ledger, self.research, pf.DEFAULT_CODES, now=_time(28))
         self.assertEqual((stale["state"], stale["due_day"], stale["stale"]), ("waiting", "2026-12-28", True))
 
+    def test_live_benchmark_is_separate_from_history_and_orders(self) -> None:
+        self._start_comparison()
+        first = self._run(24)
+        self.assertEqual(len(first["leaderboard"]["participants"]), 5)
+        self.assertEqual(first["batch_reports"][self.cmp_id]["next_plan_actual"], 25)
+        self.assertEqual(first["leaderboard"]["common_days"], 0)
+        cache = pf.benchmark.cache_path(self.ledger)
+        history = self.history.read_bytes()
+        with mock.patch.object(pf.benchmark, "fetch", return_value={"2026-12-24": 100., "2026-12-25": 99.}):
+            pf.benchmark.refresh_for_ledger(self.ledger, "2026-12-25")
+        data = self._run()
+        actual = data["leaderboard"]["windows"]["since_start"]["benchmarks"]["csi300_tr"]
+        self.assertEqual(actual["source"], pf.benchmark.SOURCE)
+        self.assertAlmostEqual(actual["return_pct"], -1.)
+        cache.write_text("broken", encoding="utf-8")
+        blocked = self._run()
+        self.assertTrue(blocked["leaderboard"]["frozen"])
+        self.assertEqual(blocked["state"], "complete")
+        self.assertEqual(blocked["settled_count"], 40)
+        self.assertEqual(blocked["next_plan_actual"], 40)
+        self.assertEqual(self.history.read_bytes(), history)
+
     def test_suspended_first_day_does_not_buy_the_proxy_or_charge_fees(self) -> None:
         day = "2026-12-25"
         self.inputs["suspended_by_day"] = {day: ["510300"]}

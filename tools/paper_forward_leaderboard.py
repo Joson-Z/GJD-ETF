@@ -715,6 +715,7 @@ def build_batch_leaderboard(
         "portfolio_seed_cash": portfolio_seed,
         "slot_seed_cash": seed_cash,
         "codes": codes,
+        "participants": expected_rules,
         "expected_slots_per_day": len(expected_rules) * len(codes),
         "pending_missing_slots": pending_missing_slots,
         "frozen": bool(freeze_reasons),

@@ -1,6 +1,7 @@
 """Offline backup tests. No SSH credentials, network access or live ledger."""
 
 import io
+import json
 import shlex
 import sqlite3
 import subprocess
@@ -130,3 +131,32 @@ class PaperBackupTests(unittest.TestCase):
             self.old = self.dest.read_bytes()
         self.assertEqual(len(remote_paths), 2)
         self.assertEqual(len(local_paths), 2)
+
+    def test_cache_is_saved_with_ledger_and_bad_index_does_not_replace_it(self):
+        from tools import paper_forward_benchmark as tr
+        path = self.dest.with_suffix(".H00300.json")
+
+        def fetch(code):
+            ssh = self.fake_ssh()
+            sftp = ssh.open_sftp.return_value.__enter__.return_value
+            original = sftp.get.side_effect
+
+            def get(remote, local):
+                if remote.endswith(".H00300.json"):
+                    Path(local).write_text(json.dumps({
+                        "source": tr.URL, "name": tr.NAME, "code": code, "closes": {"2026-12-25": 100.}
+                    }), encoding="utf-8")
+                else:
+                    original(remote, local)
+
+            sftp.get.side_effect = get
+            with redirect_stdout(io.StringIO()):
+                backup.pull_backup(ssh, self.dest.parent)
+
+        fetch("H00300")
+        self.assertEqual(tr.read_cache(path), {"2026-12-25": 100.})
+        self.old = self.dest.read_bytes()
+        snapshot = (self.dest.read_bytes(), path.read_bytes())
+        with self.assertRaises(ValueError):
+            fetch("000300")
+        self.assertEqual(snapshot, (self.dest.read_bytes(), path.read_bytes()))

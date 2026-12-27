@@ -131,6 +131,7 @@ function nextSession(){
  '<small>仅按三只 ETF 的下跌家数分组，不代表全市场。历史统计从 '+B.outlook.start+' 开始，排除最新日，不能当作预测概率。</small>');
 }
 function policyReview(){
+ if(!Array.isArray(B.analysis?.policy))return '';
  const rows=B.analysis.policy, horizons=[1,5,10,20];
  const groups=[...new Set(rows.map(r=>r.label))];
  const med=a=>{
@@ -153,6 +154,7 @@ function policyReview(){
   }).join('')+'<small>仅含资本市场工具及稳市与汇金主题。同日合并，多阶段单列。公告日后的首个交易日收盘起算，未走满的区间不计。历史补录，区间可能重叠，样本少，不能据此判断政策效果或预测涨跌。</small>');
 }
 function ownership(){
+ if(!Array.isArray(B.analysis?.holders))return '';
  const rows=B.analysis.holders;
  return card('汇金持仓 · 按报告期核对','<small>沪深 300 ETF · 仅计已核实名的两家法人 · 截至 '+D+'</small>'+
  (rows.length?rows.map(line=>{
@@ -163,6 +165,7 @@ function ownership(){
  '<small>披露日次日才纳入。新报告未列实名表时，不能推断清仓或仍持有。份额变化不能识别买方。</small>');
 }
 function pairedReview(){
+ if(!B.analysis?.equipment)return '';
  const a=B.analysis.equipment, st=a.study;
  const sFmt=s=>s&&s.valid?s.up+'/'+s.valid+' · '+num(s.median_ret,'%'):'暂无样本';
  let studyHtml='';
@@ -526,6 +529,15 @@ function renderLeaderboardCard(isStale,dueInfo){
  const wins=lb.windows||{};
  if(!wins[pfWin])pfWin=lb.default_window||'since_start';
  const w=wins[pfWin]||{};
+ const batch=pfCache.batch_reports?.[lb.batch_id];
+ const waitingFirst=lb.common_days===0&&!isStale&&!lb.frozen&&!w.freeze_reasons?.length&&batch?.exit_code===0&&batch.next_plan_day&&batch.next_plan_actual>0&&batch.next_plan_actual===batch.next_plan_expected;
+ if(waitingFirst&&Array.isArray(lb.participants)&&lb.participants.length){
+  const roster=lb.participants.map(r=>'<div class="row compact" style="grid-template-columns:55px 1fr 38px"><b>'+esc(r.strategy_id.split('_')[0])+'</b><span>'+esc(r.label)+'</span><small>v'+esc(r.rule_version)+'</small></div>').join('');
+  return card('模拟策略排行榜 <span class="pill muted">待首日结算</span>',
+   '<p>'+esc(batch.next_plan_day)+' · 模拟计划 '+Number(batch.next_plan_actual)+'/'+Number(batch.next_plan_expected)+'</p>'+
+   '<small>每套策略模拟资金 '+Number(lb.portfolio_seed_cash).toLocaleString()+' 元 · 不涉及实盘资金</small>'+roster+
+   '<small>共同样本 0/'+Number(lb.min_days)+' 日。首个交易日结算后展示收益和回撤。</small>');
+ }
  const isFrozen=Boolean((w.frozen??lb.frozen)||isStale);
  const isObs=Boolean(w.is_observation??lb.is_observation);
  const badge=isFrozen?'<span class="pill warn">榜单冻结</span>':isObs?'<span class="pill muted">观察榜</span>':'<span class="pill">正式前瞻</span>';

@@ -106,13 +106,16 @@ def pull_backup(ssh, dest: Path) -> dict[str, object]:
                 files = [remote_tmp + suffix for suffix in ("", "-journal", "-wal", "-shm")]
                 _remote_checked(ssh, shlex.join(["rm", "-f", "--", *files]), 10, "临时文件清理")
             info = verify_backup_restore(staged_db)
-            for rel in ("state/paper-forward.json", "logs/paper_forward.log"):
+            for rel in ("state/paper-forward.json", "logs/paper_forward.log", "state/paper_forward.H00300.json"):
                 staged = Path(tmp) / Path(rel).name
                 try:
                     sftp.get(f"{REMOTE_BASE}/{rel}", str(staged))
                 except FileNotFoundError:
                     print(f"SKIP {rel} (not found)")
                     continue
+                if rel.endswith(".H00300.json"):
+                    from tools.paper_forward_benchmark import read_cache
+                    read_cache(staged)
                 extras.append(staged)
 
         for staged in extras:

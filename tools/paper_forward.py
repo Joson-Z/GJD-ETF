@@ -32,6 +32,7 @@ from etf_monitor.calendar import CalendarUnavailable, official_days
 from etf_monitor.core import local_now
 from etf_monitor.quotes import SecurityMeta, classify_security
 from tools.journal import protect
+from tools import paper_forward_benchmark as benchmark
 from tools.paper_forward_integrity import (
     CLOSE_CUTOFF_HHMM,
     EXIT_BLOCKED,
@@ -4278,6 +4279,14 @@ def export_status_json(
     old_boards = (previous_payload or {}).get("leaderboards")
     old_selected = (previous_payload or {}).get("leaderboard")
     eff_hist = history_db if history_db is not None else (DEFAULT_HISTORY_DB if DEFAULT_HISTORY_DB.is_file() else None)
+    tr_path = benchmark.cache_path(ledger_db)
+    if csi300_tr_series is None and tr_path.is_file():
+        try:
+            csi300_tr_series = benchmark.read_cache(tr_path)
+            csi300_tr_source = benchmark.SOURCE
+        except (OSError, ValueError, OverflowError, CalendarUnavailable):
+            # Never present a corrupted cache as an index observation.
+            csi300_tr_series = {}
     if all_batches_list:
         with closing(sqlite3.connect(ledger_db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             for b in all_batches_list:
@@ -4411,6 +4420,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--through-day", default=None)
     parser.add_argument("--now", default=None, help="覆盖当前北京时间(ISO格式，仅测试/审计)")
     parser.add_argument("--no-fetch", action="store_true", help="仅读本地 history.sqlite，不联网补采")
+    parser.add_argument("--sync-csi300-tr", action="store_true", help="daily 独立增量同步中证 H00300，缺失只冻结排名")
     parser.add_argument("--no-strict-shares", action="store_true", help="放宽滞后份额门槛(仅离线调试)")
     parser.add_argument("--qq-notify", action="store_true", help="预留QQ告警开关(须同时设置PF_QQ_ALERT_ENABLED=1)")
     args = parser.parse_args(argv)
@@ -4420,6 +4430,10 @@ def main(argv: list[str] | None = None) -> int:
     now_dt = parse_shanghai_timestamp(args.now) if args.now else None
     notifier = _build_notifier(args.qq_notify)
     strict_shares = not args.no_strict_shares
+    if args.sync_csi300_tr:
+        if args.command != "daily" or args.no_fetch or args.now or args.through_day:
+            parser.error("--sync-csi300-tr 仅用于真实时钟下的联网 daily")
+        benchmark.refresh_for_ledger(args.ledger, expected_due_day())
 
     if args.command in ("freeze-core", "freeze-extensions"):
         freeze = freeze_protocol_to_research_db if args.command == "freeze-core" else freeze_extension_rules_to_research_db

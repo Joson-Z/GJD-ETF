@@ -109,6 +109,8 @@ PY
     check_site=()
     if [[ "${CMD}" == watchdog ]]; then
       check_site+=(--published-json /pf/public/paper-forward.json)
+    elif [[ "${CMD}" == daily ]]; then
+      check_site+=(--sync-csi300-tr)
     fi
     run_in_docker -m tools.paper_forward "${CMD}" \
       --ledger /pf/state/paper_forward.sqlite \
