@@ -13,6 +13,10 @@
 | 多源极速行情与个人量化回测原型 | `tools/quant_engine.py`、`tools/splits.py` | `tests/test_quant_engine.py`，双源量对齐、除权份额修复、T+1 与零未来函数 |
 | 纸面前瞻台账、多策略与排行榜（P0-P2） | `tools/paper_forward.py`、`tools/paper_forward_integrity.py`、`tools/paper_forward_strategies.py`、`tools/paper_forward_leaderboard.py`、`tools/pull_paper_forward.py` | `tests/test_paper_forward.py`、`tests/test_paper_forward_integrity.py`、`tests/test_paper_forward_strategies.py`、`tests/test_paper_forward_leaderboard.py`，单快照、逐键对账、Q004/Q005、全量台账榜单 |
 | 五策略历史回放与全收益基准 | [只读回放](tools/paper_forward_replay.py)、[独立 H00300 缓存](tools/paper_forward_benchmark.py)、[运行方法](README.md#五策略历史回放与全收益基准) | [回放测试](tests/test_paper_forward_replay.py)、[基准测试](tests/test_paper_forward_benchmark.py)，份额滞后、公告采集时间、拆分与分红，基准缺失只暂停排名 |
+| Q006 v1 组合策略离线回测与消融（研究态） | `tools/q006_replay.py`、`tools/q006_ablation.py` | `tests/test_q006_replay.py`、`tests/test_q006_ablation.py`，只读快照复现、原五套对账、消融隔离与零未来函数，结果仅写 `data/q006-v1/` |
+| Q007 跨资产轮动盘点与预注册方案（研究态） | `tools/q007_asset_study.py` | `tests/test_q007_asset_study.py`，只读历史库盘点、相关性与缺口阻断，结果仅写 `data/q007-research/` |
+| 闲置现金管理离线敏感性评估（研究态） | `tools/cash_management.py` | `tests/test_cash_management.py`，0% 基线不变、逆回购占款与 T+0 货基摩擦，结果仅写 `data/cash-mgmt-study/` |
+| 统一状态灯与人工成交偏差追踪（离线原型） | `tools/system_health.py`、`tools/execution_deviation.py` | `tests/test_system_health.py`、`tests/test_execution_deviation.py`，交易日历防误报、脱敏聚合与滑点漏单统计 |
 | 改价格预警 | [实时快照](etf_monitor/quotes.py) → [规则与事件](etf_monitor/alerts.py) → [同源 API](etf_monitor/alerts_api.py) | [预警测试](tests/test_alerts.py)、观察规则授权与去重 |
 | 改手机首页 | [页面模板](tools/app.html)、[数据打包](tools/dashboard.py) | [首页验收](tools/check_dashboard.py)、[预警交互](tools/check_alerts_ui.py) |
 | 补采历史数据 | [日内数据](tools/guanchao_daily.py)、[历史库](tools/history.py)、[云端采集](tools/cloud_collect.py) | [更新测试](tests/test_history_update.py)、[截止日测试](tests/test_cloud_collect.py) |
