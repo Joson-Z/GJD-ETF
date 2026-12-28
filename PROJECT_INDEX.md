@@ -17,6 +17,8 @@
 | Q007 跨资产轮动盘点与预注册方案（研究态） | `tools/q007_asset_study.py` | `tests/test_q007_asset_study.py`，只读历史库盘点、相关性与缺口阻断，结果仅写 `data/q007-research/` |
 | 闲置现金管理离线敏感性评估（研究态） | `tools/cash_management.py` | `tests/test_cash_management.py`，0% 基线不变、逆回购占款与 T+0 货基摩擦，结果仅写 `data/cash-mgmt-study/` |
 | 统一状态灯与人工成交偏差追踪（离线原型） | `tools/system_health.py`、`tools/execution_deviation.py` | `tests/test_system_health.py`、`tests/test_execution_deviation.py`，交易日历防误报、脱敏聚合与滑点漏单统计 |
+| 国家队资金信号 R1/R2 离线研究（只读） | `tools/national_team_signal_study.py`、`tools/national_team_risk_study.py` | `tests/test_national_team_signal_study.py`、`tests/test_national_team_risk_study.py`，因果协变量匹配、多重检验校正与分年度复核，结果仅写 `data/national-team-study-r2/` |
+| 首日结算只读验收脚本（离线运维） | `tools/verify_first_day_settlement.py` | `tests/test_verify_first_day_settlement.py`，全程 SQLite `?mode=ro`、双批次独立对账、`H00300` 覆盖、状态灯联验及临时库偏差导入演练 |
 | 改价格预警 | [实时快照](etf_monitor/quotes.py) → [规则与事件](etf_monitor/alerts.py) → [同源 API](etf_monitor/alerts_api.py) | [预警测试](tests/test_alerts.py)、观察规则授权与去重 |
 | 改手机首页 | [页面模板](tools/app.html)、[数据打包](tools/dashboard.py) | [首页验收](tools/check_dashboard.py)、[预警交互](tools/check_alerts_ui.py) |
 | 补采历史数据 | [日内数据](tools/guanchao_daily.py)、[历史库](tools/history.py)、[云端采集](tools/cloud_collect.py) | [更新测试](tests/test_history_update.py)、[截止日测试](tests/test_cloud_collect.py) |
