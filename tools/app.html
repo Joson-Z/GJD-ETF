@@ -37,9 +37,9 @@ details{border-top:1px solid #e2eeea;margin-top:8px}summary{padding:12px 0;curso
 .btn-pri{background:#124b46;color:white;border-radius:10px;padding:0 14px;font-size:14px;font-weight:600}.btn-sec{background:#e9f3f0;color:#124b46;border-radius:10px;padding:0 12px;font-size:13px}.btn-del{background:#fdeceb;color:#9d2d1f;border-radius:10px;padding:0 12px;font-size:13px}
 .alert-form :disabled,.alert-actions :disabled{opacity:.48;cursor:not-allowed}
 .alert-warn{background:#fff4e2;color:#734000;border-radius:10px;padding:10px 12px;font-size:13px;margin:8px 0}.alert-err{background:#fdeceb;color:#9d2d1f;border-radius:10px;padding:10px 12px;font-size:13px;margin:8px 0}
-.alert-item{border-top:1px solid #e7efeb;padding:12px 0}.pill{display:inline-block;font-size:12px;border-radius:99px;padding:2px 9px;background:#e6f3ef;color:#146658;font-weight:600}.pill.warn{background:#fff0d6;color:#7a4400}.pill.muted{background:#edf1f0;color:#526966}
+.alert-item{border-top:1px solid #e7efeb;padding:12px 0}.pill{display:inline-block;font-size:12px;border-radius:99px;padding:2px 9px;background:#e6f3ef;color:#146658;font-weight:600}.pill.warn{background:#fff0d6;color:#7a4400}.pill.err{background:#fdeceb;color:#9d2d1f}.pill.muted{background:#edf1f0;color:#526966}
 .lb-tabs{display:flex;gap:6px;margin:8px 0}.lb-tabs button{flex:1;min-height:36px;border-radius:10px;background:#edf3f1;color:#1b4b46;font-size:13px;font-weight:600}.lb-tabs button.on{background:#124b46;color:white}
-.lb-row{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.8fr) minmax(0,.7fr);align-items:center;text-align:right;gap:4px;padding:9px 0;border-top:1px solid #e7efeb;font-size:13px}.lb-row>*:first-child{text-align:left;min-width:0;overflow:hidden}.lb-row b{font-size:13px}.lb-sub{font-size:11px;color:#56706e;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lb-loss{display:inline-block;font-size:10px;background:#fdeceb;color:#9d2d1f;border-radius:4px;padding:0 4px;margin-left:3px;font-weight:600}.lb-bench{background:#f7faf9;border-radius:10px;padding:4px 10px;margin-top:8px}.lb-bench .lb-row{border-top-color:#e2ece8}#pf-slot details .row{grid-template-columns:minmax(0,1.25fr) minmax(0,.9fr) minmax(0,.85fr)}@media(max-width:390px){.lb-row{font-size:12px;gap:2px}.lb-row b{font-size:12px}}</style>
+.lb-row{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.8fr) minmax(0,.7fr);align-items:center;text-align:right;gap:4px;padding:9px 0;border-top:1px solid #e7efeb;font-size:13px}.lb-row>*:first-child{text-align:left;min-width:0;overflow:hidden}.lb-row b{font-size:13px}.lb-sub{font-size:11px;color:#56706e;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lb-loss{display:inline-block;font-size:10px;background:#fdeceb;color:#9d2d1f;border-radius:4px;padding:0 4px;margin-left:3px;font-weight:600}.lb-bench{background:#f7faf9;border-radius:10px;padding:4px 10px;margin-top:8px}.lb-bench .lb-row{border-top-color:#e2ece8}#pf-slot details .row{grid-template-columns:minmax(0,1.25fr) minmax(0,.9fr) minmax(0,.85fr)}#system-health-card .row{grid-template-columns:minmax(0,1.8fr) auto auto;gap:8px;align-items:start}#system-health-card .row>*{min-width:0;overflow-wrap:anywhere}#system-health-card .row>span:nth-child(2){white-space:nowrap;font-size:13px;font-weight:600}#system-health-card .row>small:last-child{white-space:nowrap}@media(max-width:390px){.lb-row{font-size:12px;gap:2px}.lb-row b{font-size:12px}}</style>
 <div id="shell"><header><div id="bar"></div></header><div id="view"><div id="update-warning" role="status" hidden style="background:#fff0d6;color:#6d3900;padding:12px 16px;font-size:14px"></div><main></main></div><div id="detail" hidden></div><nav><div class="tabs"></div></nav></div>
 <script>
 const B=@BUNDLE;
@@ -272,7 +272,8 @@ function home(){
  const funds=card('指数与资金 · '+D,table()+'<small>金额由份额变化与净值估算。无法确认申购者。</small><a class="link" href="#2">查看申购持续性</a><a class="link" href="#3">离场后观察 · 选择 ETF</a>');
  const alertsCard=card('价格预警','<small>沪深场内 ETF 与 A 股个股 · 云端自动盯盘 · QQ 机器人「追追」单聊提醒</small><a class="link" href="#0/alerts"><div><b>管理我的价格预警</b><small>设置目标价、查看生效状态与触发记录</small></div></a>');
  const pfCard='<div id="pf-slot"></div>';
- return (B.daily>D?brief()+hero:hero+brief())+grid(alertsCard+pfCard+nextSession()+pressure()+funds,support()+card('政策与公开材料 · '+(policy[0]?.day||'待更新'),policy.slice(0,2).map(news).join('')+'<a class="link" href="#1">全部政策与工具</a>')+card('研究进展',link('matched','集中申购有何不同？','R003 · 仅历史探索，未启用前瞻信号')+links(['research'])));
+ const healthCard='<div id="health-slot"></div>';
+ return (B.daily>D?brief()+hero:hero+brief())+grid(alertsCard+pfCard+healthCard+nextSession()+pressure()+funds,support()+card('政策与公开材料 · '+(policy[0]?.day||'待更新'),policy.slice(0,2).map(news).join('')+'<a class="link" href="#1">全部政策与工具</a>')+card('研究进展',link('matched','集中申购有何不同？','R003 · 仅历史探索，未启用前瞻信号')+links(['research'])));
 }
 function renderTab(){
  const v=B.series[selected];
@@ -647,8 +648,203 @@ async function loadPaperForward(){
  renderPaperForward();
 }
 loadPaperForward();
+const HEALTH_SCHEMA_VERSION=1;
+const HEALTH_REQUIRED_IDS=['monitor_qq','data_refresh','fund_review','paper_forward'];
+const HEALTH_STALE_MS=2*3600000;
+const HEALTH_FUTURE_SKEW_MS=10*60000;
+const HEALTH_REFRESH_MS=60000;
+const HEALTH_SEVERITY={green:0,yellow:1,red:2};
+const HEALTH_LABELS={green:'正常',yellow:'等待',red:'异常'};
+const HEALTH_DAY_MAP={trading_day:'交易日',weekend:'周末休市',holiday:'法定休市',calendar_unavailable:'日历未覆盖'};
+const HEALTH_ISO_RE=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+let healthCache=null,healthDeployed=false,healthError='',healthState='idle',healthReqSeq=0,healthTimer=null;
+function validateSystemHealth(parsed,nowMs=Date.now()){
+ if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){
+  return {ok:false,kind:'schema',reason:'状态文件格式无效（非 JSON 对象）'};
+ }
+ if(!Number.isInteger(parsed.schema_version)||parsed.schema_version!==HEALTH_SCHEMA_VERSION){
+  return {ok:false,kind:'schema',reason:'状态协议版本不受支持（仅支持 v'+HEALTH_SCHEMA_VERSION+'，当前 '+String(parsed.schema_version)+'）'};
+ }
+ if(!Array.isArray(parsed.services)||parsed.services.length!==HEALTH_REQUIRED_IDS.length){
+  return {ok:false,kind:'schema',reason:'服务清单不完整（应包含 4 个服务，当前 '+(Array.isArray(parsed.services)?parsed.services.length:'缺失')+' 个）'};
+ }
+ const seen=new Set();
+ const byId={};
+ let worst='green';
+ const actualCounts={green:0,yellow:0,red:0};
+ for(const svc of parsed.services){
+  if(!svc||typeof svc!=='object'||Array.isArray(svc)){
+   return {ok:false,kind:'schema',reason:'存在无效的服务条目'};
+  }
+  const id=typeof svc.id==='string'?svc.id.trim():'';
+  if(!id||!HEALTH_REQUIRED_IDS.includes(id)){
+   return {ok:false,kind:'schema',reason:'存在未知或缺失的服务标识（'+(id||'空')+'）'};
+  }
+  if(seen.has(id)){
+   return {ok:false,kind:'schema',reason:'服务条目重复（'+id+'）'};
+  }
+  if(!['green','yellow','red'].includes(svc.status)){
+   return {ok:false,kind:'schema',reason:'服务 '+id+' 状态值非法'};
+  }
+  if(typeof svc.name!=='string'||!svc.name.trim()){
+   return {ok:false,kind:'schema',reason:'服务 '+id+' 缺少名称'};
+  }
+  if(typeof svc.summary!=='string'){
+   return {ok:false,kind:'schema',reason:'服务 '+id+' 缺少摘要文本'};
+  }
+  seen.add(id);
+  byId[id]=svc;
+  actualCounts[svc.status]+=1;
+  if(HEALTH_SEVERITY[svc.status]>HEALTH_SEVERITY[worst])worst=svc.status;
+ }
+ const missing=HEALTH_REQUIRED_IDS.filter(id=>!seen.has(id));
+ if(missing.length){
+  return {ok:false,kind:'schema',reason:'缺少必需服务：'+missing.join('、')};
+ }
+ if(!['green','yellow','red'].includes(parsed.overall_status)){
+  return {ok:false,kind:'schema',reason:'汇总状态值非法'};
+ }
+ if(parsed.overall_status!==worst){
+  return {ok:false,kind:'schema',reason:'汇总状态与四服务结果不一致（汇总为 '+parsed.overall_status+'，实际最严重为 '+worst+'）',data:parsed};
+ }
+ if(parsed.counts!=null){
+  if(typeof parsed.counts!=='object'||Array.isArray(parsed.counts)){
+   return {ok:false,kind:'schema',reason:'状态计数字段格式无效',data:parsed};
+  }
+  for(const k of ['green','yellow','red']){
+   if(!Number.isInteger(parsed.counts[k])||parsed.counts[k]!==actualCounts[k]){
+    return {ok:false,kind:'schema',reason:'状态计数与四服务明细不一致',data:parsed};
+   }
+  }
+ }
+ const asOfRaw=typeof parsed.as_of==='string'?parsed.as_of.trim():'';
+ const asOfMs=HEALTH_ISO_RE.test(asOfRaw)?Date.parse(asOfRaw):NaN;
+ if(!Number.isFinite(asOfMs)){
+  return {ok:false,kind:'schema',reason:'缺少或无效的核验时间戳（as_of）',data:parsed};
+ }
+ if(asOfMs-nowMs>HEALTH_FUTURE_SKEW_MS){
+  return {ok:false,kind:'stale',reason:'核验时间异常超前（晚于当前时间超过 10 分钟），请核对时钟',data:parsed};
+ }
+ if(nowMs-asOfMs>HEALTH_STALE_MS){
+  const mins=Math.floor((nowMs-asOfMs)/60000);
+  const ageText=mins>=120?(mins/60).toFixed(1)+' 小时':mins+' 分钟';
+  return {ok:false,kind:'stale',reason:'状态快照已过期（距今 '+ageText+'，超过 2 小时未更新），不可视为当前正常',data:parsed};
+ }
+ if(parsed.calendar_day_type==='calendar_unavailable'&&parsed.overall_status==='green'){
+  return {ok:false,kind:'schema',reason:'交易日历未覆盖时不得显示正常状态',data:parsed};
+ }
+ return {ok:true,data:parsed};
+}
+function renderSystemHealth(){
+ const box=document.getElementById('health-slot');
+ if(!box)return;
+ if(healthState==='idle'||healthState==='undeployed'){box.innerHTML='';return;}
+ let displayData=healthCache;
+ let displayState=healthState;
+ let displayErr=healthError;
+ if(displayState==='ok'&&displayData){
+  const recheck=validateSystemHealth(displayData,Date.now());
+  if(!recheck.ok){
+   displayState=recheck.kind==='stale'?'stale':'error';
+   displayErr=recheck.reason;
+  }
+ }
+ const hasValidRows=Boolean(displayData&&Array.isArray(displayData.services)&&displayData.services.length===HEALTH_REQUIRED_IDS.length);
+ if(displayState!=='ok'){
+  const badgeText=displayState==='stale'?'数据已过期':'状态异常';
+  const asOf=displayData&&typeof displayData.as_of==='string'?esc(displayData.as_of.replace('T',' ').slice(0,16)):'—';
+  const dayCn=displayData?esc(HEALTH_DAY_MAP[displayData.calendar_day_type]||displayData.calendar_day_type||'—'):'—';
+  const expDay=displayData?esc(displayData.expected_trade_day||'—'):'—';
+  const rowsHtml=hasValidRows?displayData.services.filter(s=>s&&typeof s==='object').map(svc=>{
+   const st=['green','yellow','red'].includes(svc.status)?svc.status:'red';
+   const dot=st==='green'?'⚪':st==='yellow'?'🟡':'🔴';
+   const stText=st==='green'?(displayState==='stale'?'已过期':'上次正常'):(HEALTH_LABELS[st]||st);
+   const sname=esc(svc.name||svc.id||'');
+   const summary=esc(svc.summary||'');
+   const actualDay=esc(svc.actual_day||'—');
+   return '<div class="row compact" data-service="'+esc(svc.id||'')+'" data-status="'+(st==='green'?(displayState==='stale'?'stale':'unknown'):st)+'"><span><b>'+dot+' '+sname+'</b><small>'+summary+'</small></span><span>'+esc(stText)+'</span><small>'+actualDay+'</small></div>';
+  }).join(''):'';
+  const tableHtml=hasValidRows?'<div class="row"><small>服务 / 摘要</small><small>上次状态</small><small>数据日</small></div>'+rowsHtml:'';
+  const metaHtml=displayData?'<small>上次核验 '+asOf+' · '+dayCn+' · 应核对交易日 '+expDay+'</small>':'';
+  box.innerHTML='<article id="system-health-card" data-overall="red" data-health-state="'+esc(displayState)+'"><h2>系统运行状态 <span class="pill err">'+badgeText+'</span></h2>'+metaHtml+'<div class="alert-err">'+esc(displayErr||'无法确认当前系统运行状态，请勿视为正常。')+'</div>'+tableHtml+'<small>按沪深官方交易日历判定，不含任何个人持仓或凭据。</small></article>';
+  return;
+ }
+ const overall=displayData.overall_status;
+ const pillCls=overall==='green'?'pill':overall==='yellow'?'pill warn':'pill err';
+ const overallLabel=esc(displayData.overall_label||HEALTH_LABELS[overall]||'异常');
+ const asOf=esc(String(displayData.as_of||'').replace('T',' ').slice(0,16));
+ const dayCn=esc(HEALTH_DAY_MAP[displayData.calendar_day_type]||displayData.calendar_day_type||'');
+ const expDay=esc(displayData.expected_trade_day||'—');
+ const rowsHtml=displayData.services.map(svc=>{
+  const st=svc.status;
+  const dot=st==='green'?'🟢':st==='yellow'?'🟡':'🔴';
+  const sname=esc(svc.name||svc.id||'');
+  const summary=esc(svc.summary||'');
+  const actualDay=esc(svc.actual_day||'—');
+  return '<div class="row compact" data-service="'+esc(svc.id||'')+'" data-status="'+st+'"><span><b>'+dot+' '+sname+'</b><small>'+summary+'</small></span><span>'+esc(HEALTH_LABELS[st]||st)+'</span><small>'+actualDay+'</small></div>';
+ }).join('');
+ box.innerHTML='<article id="system-health-card" data-overall="'+overall+'" data-health-state="ok"><h2>系统运行状态 <span class="'+pillCls+'">'+overallLabel+'</span></h2><small>'+asOf+' · '+dayCn+' · 应核对交易日 '+expDay+'</small><div class="row"><small>服务 / 摘要</small><small>状态</small><small>数据日</small></div>'+rowsHtml+'<small>按沪深官方交易日历判定，休市日与未到时点不误报；不含任何个人持仓或凭据。</small></article>';
+}
+async function loadSystemHealth(){
+ if(!isOnlineAlerts())return;
+ const seq=++healthReqSeq;
+ try{
+  const res=await fetch('./system-health.json',{cache:'no-store'});
+  if(seq!==healthReqSeq)return;
+  if(res.status===404){
+   if(!healthDeployed){
+    healthCache=null;healthError='';healthState='undeployed';
+   }else{
+    healthState='missing_after_deploy';
+    healthError='状态文件突然缺失（HTTP 404），以下仅保留上次记录（不可视为正常）。';
+   }
+   renderSystemHealth();
+   return;
+  }
+  healthDeployed=true;
+  if(!res.ok){
+   healthState='error';
+   healthError='状态刷新失败（HTTP '+res.status+'），当前无法确认四服务运行状态。';
+   renderSystemHealth();
+   return;
+  }
+  let parsed;
+  try{
+   parsed=await res.json();
+  }catch{
+   if(seq!==healthReqSeq)return;
+   healthState='error';
+   healthError='状态文件 JSON 解析失败，当前无法确认四服务运行状态。';
+   renderSystemHealth();
+   return;
+  }
+  if(seq!==healthReqSeq)return;
+  const check=validateSystemHealth(parsed,Date.now());
+  if(!check.ok){
+   healthState=check.kind==='stale'?'stale':'error';
+   healthError=check.reason;
+   if(check.data)healthCache=check.data;
+   renderSystemHealth();
+   return;
+  }
+  healthCache=check.data;
+  healthError='';
+  healthState='ok';
+ }catch{
+  if(seq!==healthReqSeq)return;
+  healthState='error';
+  healthError='网络异常，无法获取系统运行状态（不可视为正常）。';
+ }
+ renderSystemHealth();
+}
+function startHealthPolling(){
+ if(!isOnlineAlerts()||healthTimer!==null)return;
+ healthTimer=setInterval(()=>{if(!document.hidden)loadSystemHealth();},HEALTH_REFRESH_MS);
+}
+loadSystemHealth();
+startHealthPolling();
 const _origRoute=route;
-route=function(){_origRoute();if(!tab&&pfCache)renderPaperForward();};
+route=function(){_origRoute();if(!tab){if(pfCache)renderPaperForward();renderSystemHealth();}};
 window.onhashchange=route;
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkUpdate();loadPaperForward();}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkUpdate();loadPaperForward();loadSystemHealth();}});
 </script></html>
