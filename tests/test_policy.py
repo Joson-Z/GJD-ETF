@@ -57,6 +57,23 @@ class PolicyTests(unittest.TestCase):
                                            [MEETING, MEASURE, "中央汇金公司应扩大股票回购增持再贷款。" * 5]))
         self.assertFalse(policy.same_event(a, distinct))
 
+    def test_bond_swap_facility_not_classified_as_equity_measure(self):
+        bond_swap = article(
+            "https://www.pbc.gov.cn/zhengcehuobisi/2026102617000012345/index.html",
+            ["中国人民银行决定设立债市非银大额赎回互换便利，面向符合条件的证券基金保险公司开展操作。"],
+        )
+        bond_swap["title"] = "中国人民银行设立债市非银大额赎回互换便利"
+        self.assertIsNone(policy.classify(bond_swap))
+
+        equity_swap = article(
+            "https://www.pbc.gov.cn/zhengcehuobisi/2026110317000012345/index.html",
+            ["中国人民银行决定继续实施证券基金保险公司互换便利（SFISF）操作，支持资本市场稳定发展。"],
+        )
+        equity_swap["title"] = "证券、基金、保险公司互换便利（SFISF）操作公告"
+        classified = policy.classify(equity_swap)
+        self.assertIsNotNone(classified)
+        self.assertIn("互换便利", classified["measure"])
+
     def test_body_filter_and_liquidity_label(self):
         self.assertIsNone(policy.classify(article(body=["市场人士建议" + MEASURE])))
         self.assertIsNone(policy.classify(article(body=["中央汇金今日出席活动。"])))

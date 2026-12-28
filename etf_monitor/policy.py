@@ -32,6 +32,8 @@ MEASURE = re.compile(r"(?:优化|健全|完善|发挥).{0,25}平准基金.{0,8}(
                      r"(?:设立|创设|扩容|上调|增加|扩大|实施|继续实施|用好用足).{0,24}"
                      r"(?:互换便利|增持再贷款|回购增持再贷款|结构性货币政策工具)")
 TITLE = re.compile(r"国务院常务会议|资本市场|稳市|金融稳定|公开市场业务交易公告|互换便利|增持再贷款|平准基金")
+BOND_SWAP_EXCLUDE = re.compile(r"(?:债市|债券市场|非银(?:机构)?大额赎回).{0,16}互换便利")
+EQUITY_SWAP_EXPLICIT = re.compile(r"证券[、,，\s]*基金[、,，\s]*保险公司互换便利|SFISF")
 
 
 def fetch_json(url, params=None):
@@ -153,10 +155,17 @@ def classify(article):
         for sentence in re.split(r"[。！？\n]+", body):
             subject = SUBJECT.search(sentence)
             measure = MEASURE.search(sentence)
-            if subject and measure and not re.search(r"市场人士|分析师|据传|预计将", sentence):
-                subjects = list(dict.fromkeys(SUBJECT.findall(sentence)))
-                evidence = measure[0]
-                break
+            if not (subject and measure) or re.search(r"市场人士|分析师|据传|预计将", sentence):
+                continue
+            if (
+                "互换便利" in measure[0]
+                and BOND_SWAP_EXCLUDE.search(sentence)
+                and not EQUITY_SWAP_EXPLICIT.search(sentence)
+            ):
+                continue
+            subjects = list(dict.fromkeys(SUBJECT.findall(sentence)))
+            evidence = measure[0]
+            break
     if not evidence or not article["published"]:
         return None
     if meeting and not implementation:

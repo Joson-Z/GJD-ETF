@@ -14,6 +14,19 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(self.card('公告','中央汇金公司拟增持ETF。')['confirmed'])
         self.assertFalse(self.card('支持中央汇金',body,'pbc')['confirmed'])
         self.assertEqual(self.card('国务院常务会议','发挥中央汇金作用','gov')['topic'],'稳市与汇金')
+        self.assertIsNone(self.card(
+            '中国人民银行设立债市非银大额赎回互换便利',
+            '为维护债券市场平稳运行，设立债市非银大额赎回互换便利。',
+            'pbc',
+        ))
+        self.assertEqual(
+            self.card(
+                '证券、基金、保险公司互换便利（SFISF）操作结果公告',
+                '中国人民银行开展证券、基金、保险公司互换便利（SFISF）操作。',
+                'pbc',
+            )['topic'],
+            '资本市场工具',
+        )
 
     def test_density(self):
         a=self.card('支持中央汇金','政策','pbc')
