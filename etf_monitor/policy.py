@@ -159,7 +159,7 @@ def classify(article):
                 continue
             if (
                 "互换便利" in measure[0]
-                and BOND_SWAP_EXCLUDE.search(sentence)
+                and (BOND_SWAP_EXCLUDE.search(sentence) or BOND_SWAP_EXCLUDE.search(heading))
                 and not EQUITY_SWAP_EXPLICIT.search(sentence)
             ):
                 continue

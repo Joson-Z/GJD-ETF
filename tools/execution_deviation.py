@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import statistics
 import tempfile
@@ -774,13 +775,14 @@ def parse_paper_orders_from_source(
                 cols = {r["name"] for r in db.execute("PRAGMA table_info(forward_settlements)").fetchall()}
                 rv_expr = "rule_version" if "rule_version" in cols else "NULL AS rule_version"
                 rows = db.execute(
-                    f"""SELECT settle_key, target_day, strategy_id, {rv_expr}, code, fills_json
+                    f"""SELECT settle_key, target_day, strategy_id, {rv_expr}, code, fill_count, fills_json
                         FROM forward_settlements
-                        WHERE fill_count > 0
                         ORDER BY target_day ASC, strategy_id ASC, code ASC, settle_key ASC"""
                 ).fetchall()
                 for row in rows:
                     fills = json.loads(str(row["fills_json"] or "[]"))
+                    if not isinstance(fills, list) or len(fills) != row["fill_count"]:
+                        raise ValueError("纸面成交笔数与明细不一致")
                     settle_key = str(row["settle_key"])
                     b_id = _extract_batch_from_storage_key(settle_key)
                     r_ver = _optional_int(row["rule_version"])
@@ -789,16 +791,12 @@ def parse_paper_orders_from_source(
                     cd = str(row["code"])
                     for fill in fills:
                         if not isinstance(fill, Mapping):
-                            continue
+                            raise ValueError("纸面成交明细格式错误")
                         side = str(fill.get("side", "")).lower()
                         if side not in VALID_SIDES:
-                            continue
-                        shares_raw = fill.get("shares")
-                        shares = 0 if shares_raw in (None, "") else _parse_strict_int(shares_raw, "shares", min_value=0)
-                        price_raw = fill.get("price")
-                        price = 0.0 if price_raw in (None, "") else _validate_non_negative_float(price_raw, "price")
-                        if shares <= 0 or price <= 0:
-                            continue
+                            raise ValueError("纸面成交方向无效")
+                        shares = _parse_strict_int(fill.get("shares"), "shares", min_value=1)
+                        price = _validate_positive_float(fill.get("price"), "price")
                         action = str(
                             fill.get("action")
                             or _infer_action_from_note(side, str(fill.get("note", "")), str(fill.get("order_kind", "")))
@@ -829,7 +827,7 @@ def parse_paper_orders_from_source(
                                 fill_seq=fseq,
                                 paper_price=round(price, 6),
                                 paper_shares=shares,
-                                paper_fee=round(float(fee_val), 4) if fee_val is not None else None,
+                                paper_fee=round(_validate_non_negative_float(fee_val, "fee"), 4) if fee_val is not None else None,
                                 source_kind="sqlite_settlements",
                                 imported_at=imported_at,
                             )
@@ -847,7 +845,7 @@ def parse_paper_orders_from_source(
                     plan_key = str(row["plan_key"])
                     b_id = _extract_batch_from_storage_key(plan_key)
                     r_ver = _optional_int(row["rule_version"])
-                    sig_c = float(row["signal_close"] or 0.0)
+                    sig_c = row["signal_close"]
                     td = str(row["target_day"])
                     sid = str(row["strategy_id"])
                     cd = str(row["code"])
@@ -861,9 +859,8 @@ def parse_paper_orders_from_source(
                             side = "sell"
                         else:
                             continue
-                        price = float(od.get("price") or sig_c)
-                        if price <= 0:
-                            continue
+                        price = (_validate_positive_float(sig_c, "signal_close") if od.get("price") is None
+                                 else _validate_positive_float(od["price"], "price"))
                         if od.get("shares") is not None:
                             shares = _parse_strict_int(od["shares"], "shares", min_value=0)
                         elif od.get("budget_yuan") is not None:
@@ -1383,10 +1380,25 @@ def import_actual_records(
                 for rec in to_insert
             )
             ledger_path.parent.mkdir(parents=True, exist_ok=True)
-            with ledger_path.open("a", encoding="utf-8") as fh:
-                fh.write(payload)
-                fh.flush()
-                os.fsync(fh.fileno())
+            # Single-writer offline ledger. A short write or failed fsync must
+            # leave the prior JSONL intact, including its reference records.
+            with tempfile.NamedTemporaryFile(dir=ledger_path.parent, delete=False) as tmp:
+                staged = Path(tmp.name)
+            try:
+                with staged.open("wb") as fh:
+                    if ledger_path.is_file():
+                        with ledger_path.open("rb") as old:
+                            shutil.copyfileobj(old, fh)
+                            if old.tell():
+                                old.seek(-1, os.SEEK_END)
+                                if old.read(1) != b"\n":
+                                    fh.write(b"\n")
+                    fh.write(payload.encode("utf-8"))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(staged, ledger_path)
+            finally:
+                staged.unlink(missing_ok=True)
             inserted = len(to_insert)
         else:
             with closing(init_sqlite_ledger(ledger_path)) as db:

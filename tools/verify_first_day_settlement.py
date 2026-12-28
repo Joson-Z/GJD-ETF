@@ -18,19 +18,21 @@ import sys
 import tempfile
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from tools import execution_deviation as ed
 from tools import paper_forward_benchmark as pf_bench
 from tools.paper_forward_integrity import (
+    ExpectedKey,
     ensure_shanghai,
     is_official_session,
     next_official_session,
     open_sessions_between,
     parse_shanghai_timestamp,
     plan_witness_deadline,
+    previous_official_session,
 )
 from tools.system_health import (
     SCHEMA_VERSION as HEALTH_SCHEMA_VERSION,
@@ -177,13 +179,18 @@ def _check_batches(
             issues.append(f"站点 JSON batch_reports 批次集合不符: 实际 {sorted(site_ids)} vs 预期 {sorted(expected_ids)}")
 
     site_boards = site_json.get("leaderboards")
-    if site_boards is not None:
-        if not isinstance(site_boards, Mapping):
-            issues.append("站点 JSON leaderboards 不是对象")
-        elif expected_ids and set(site_boards.keys()) != expected_ids:
+    if not isinstance(site_boards, Mapping):
+        issues.append("站点 JSON 缺少双批次 leaderboards")
+    else:
+        if expected_ids and set(site_boards.keys()) != expected_ids:
             issues.append(
                 f"站点 JSON leaderboards 批次集合不符: 实际 {sorted(site_boards.keys())} vs 预期 {sorted(expected_ids)}"
             )
+        selected = site_boards.get(new_batch_id)
+        if not isinstance(selected, Mapping) or site_json.get("leaderboard") != selected:
+            issues.append("站点默认排行榜与五策略批次不一致")
+    if len(legacy_batches) == 1 and site_json.get("primary_batch_id") != legacy_batches[0]["batch_id"]:
+        issues.append("站点主卡批次与三策略台账不一致")
 
     summary = (
         f"双批次核对通过（{new_batch_id}:{new_batch_expected} + 旧批次:{legacy_batch_expected} = {expected_total}）"
@@ -221,6 +228,8 @@ def _check_settlements_and_plans(
     all_due_plan_tuples: list[tuple[str, str, str]] = []
     due_deadline = plan_witness_deadline(due_day)
     next_deadline = plan_witness_deadline(next_plan_day)
+    if next_plan_day != next_official_session(due_day):
+        issues.append("次日计划日期不是应结日的下一交易日")
 
     for bid, meta in sorted(batches_by_id.items()):
         is_legacy = bool(meta["is_legacy"])
@@ -229,7 +238,7 @@ def _check_settlements_and_plans(
         # 1. Settlements on due_day
         s_cond, s_param = _batch_key_filter("settle_key", bid, is_legacy)
         s_rows = db.execute(
-            f"""SELECT settle_key, strategy_id, rule_version, code, target_day
+            f"""SELECT settle_key, strategy_id, rule_version, code, target_day, signal_day
                 FROM forward_settlements
                 WHERE {s_cond} AND target_day=?""",
             (s_param, due_day),
@@ -250,7 +259,7 @@ def _check_settlements_and_plans(
         # 2. States on due_day
         st_cond, st_param = _batch_key_filter("state_key", bid, is_legacy)
         st_rows = db.execute(
-            f"SELECT state_key FROM forward_states WHERE {st_cond} AND as_of_day=?",
+            f"SELECT state_key, strategy_id, rule_version, code FROM forward_states WHERE {st_cond} AND as_of_day=?",
             (st_param, due_day),
         ).fetchall()
         if len(st_rows) != exp_slots:
@@ -259,7 +268,7 @@ def _check_settlements_and_plans(
         # 3. Witnessed plans for due_day
         p_cond, p_param = _batch_key_filter("plan_key", bid, is_legacy)
         due_p_rows = db.execute(
-            f"""SELECT plan_key, plan_digest, created_at
+            f"""SELECT plan_key, plan_digest, created_at, strategy_id, rule_version, code, signal_day
                 FROM forward_plans
                 WHERE {p_cond} AND target_day=?""",
             (p_param, due_day),
@@ -282,12 +291,29 @@ def _check_settlements_and_plans(
 
         # 4. Next-day plans for next_plan_day
         next_p_rows = db.execute(
-            f"""SELECT plan_key, plan_digest, created_at
+            f"""SELECT plan_key, plan_digest, created_at, strategy_id, rule_version, code, signal_day
                 FROM forward_plans
                 WHERE {p_cond} AND target_day=?""",
             (p_param, next_plan_day),
         ).fetchall()
         next_plan_counts[bid] = len(next_p_rows)
+        # Row counts alone cannot detect a missing slot replaced by an unrelated key or version.
+        for day, key_col, rows in (
+            (due_day, "settle_key", s_rows), (due_day, "state_key", st_rows),
+            (due_day, "plan_key", due_p_rows), (next_plan_day, "plan_key", next_p_rows),
+        ):
+            expected = {
+                (ExpectedKey(bid, rule["strategy_id"], rule["rule_version"], code, day)
+                 .storage_key(legacy_format=is_legacy), rule["strategy_id"], rule["rule_version"], code)
+                for rule in meta["rules"] for code in meta["codes"]
+            }
+            actual = {(r[key_col], r["strategy_id"], r["rule_version"], r["code"]) for r in rows}
+            if actual != expected or len(expected) != exp_slots:
+                issues.append(f"批次 {bid} 在 {day} 的 {key_col} 与策略、版本、标的清单不符")
+            if key_col != "state_key":
+                signal_day = previous_official_session(day)
+                if any(r["signal_day"] != signal_day for r in rows):
+                    issues.append(f"批次 {bid} 在 {day} 的 {key_col} 信号日应为 {signal_day}")
         if len(next_p_rows) != exp_slots:
             issues.append(f"批次 {bid} 的次日 {next_plan_day} 预挂计划不符: 实际 {len(next_p_rows)} != 预期 {exp_slots}")
         next_p_keys = [str(r["plan_key"]) for r in next_p_rows]
@@ -445,9 +471,13 @@ def _check_benchmark_h00300(
     if isinstance(leaderboards, Mapping):
         for bid, lb in sorted(leaderboards.items()):
             if not isinstance(lb, Mapping):
+                issues.append(f"批次 {bid} 排行榜格式无效")
                 continue
+            if (lb.get("batch_id") != bid or lb.get("latest_complete_day") != due_day
+                    or lb.get("frozen") is not False or lb.get("retained_snapshot")):
+                issues.append(f"批次 {bid} 排行榜批次、日期或冻结状态异常")
             src = str(lb.get("primary_benchmark_source") or "")
-            if lb.get("primary_benchmark_available"):
+            if lb.get("primary_benchmark_available") is True:
                 if "H00300" not in src and "全收益" not in src:
                     issues.append(f"批次 {bid} 主基准来源不是 H00300 全收益指数: {src}")
                 if any(marker in src for marker in ("000300", "510300")) and "H00300" not in src:
@@ -489,9 +519,13 @@ def _check_site_json_consistency(
         issues.append(
             f"站点 JSON latest_complete_day={site_json.get('latest_complete_day')} != 预期 {due_day}"
         )
-    if site_json.get("stale") is True:
-        issues.append("站点 JSON 仍标记 stale=True")
-    if site_json.get("state") not in ("ok", "complete") or site_json.get("integrity_state") not in ("ok", "complete"):
+    next_day = next_official_session(due_day)
+    if site_json.get("next_plan_day") != next_day:
+        issues.append(f"站点 JSON 次日计划日期应为 {next_day}")
+    if site_json.get("stale") is not False:
+        issues.append("站点 JSON 过期或缺少有效 stale 标记")
+    good_states = ("ok", "complete", "not_due")
+    if site_json.get("state") not in good_states or site_json.get("integrity_state") not in good_states:
         issues.append(
             f"站点 JSON 状态未完成: state={site_json.get('state')}, integrity_state={site_json.get('integrity_state')}"
         )
@@ -512,16 +546,23 @@ def _check_site_json_consistency(
     for bid, meta in sorted(batches_by_id.items()):
         rep = site_reports.get(bid)
         if not isinstance(rep, Mapping):
+            issues.append(f"站点 JSON 缺少批次 {bid} 对账报告")
             continue
+        if rep.get("status") not in good_states or rep.get("exit_code") != 0:
+            issues.append(f"站点 JSON 批次 {bid} 对账未完成")
         exp_slots = int(meta["expected_slots"])
         for field, exp in (
+            ("batch_id", bid),
+            ("due_day", due_day),
+            ("latest_complete_day", due_day),
+            ("next_plan_day", next_day),
             ("expected_count", exp_slots),
             ("settled_count", due_settle_counts.get(bid, 0)),
             ("next_plan_expected", exp_slots),
             ("next_plan_actual", next_plan_counts.get(bid, 0)),
             ("trade_fill_count", ledger_fills_by_batch.get(bid, 0)),
         ):
-            if field in rep and rep.get(field) != exp:
+            if rep.get(field) != exp:
                 issues.append(f"站点 JSON 批次 {bid} {field}={rep.get(field)} != 台账 {exp}")
 
     summary = (
@@ -584,13 +625,24 @@ def _check_system_health(
         full_overall = str(report.get("overall_status") or "red")
         if report.get("schema_version") != HEALTH_SCHEMA_VERSION:
             issues.append(f"统一状态灯 schema_version 无效: {report.get('schema_version')}")
+        # Compare to the offline audit clock, not the host's wall clock on replay.
+        try:
+            stamp = datetime.fromisoformat(str(report.get("as_of") or ""))
+            if stamp.tzinfo is None or not -timedelta(minutes=10) <= now - stamp <= timedelta(hours=2):
+                issues.append("统一状态灯 as_of 无时区、过期或超前")
+        except ValueError:
+            issues.append("统一状态灯 as_of 缺失或无效")
         svcs = report.get("services")
         if not isinstance(svcs, list):
             issues.append("统一状态灯缺少 services 列表")
         else:
             ids = [str(s.get("id") or "") for s in svcs if isinstance(s, Mapping)]
-            if len(ids) != len(set(ids)) or set(ids) != set(EXPECTED_HEALTH_SERVICES):
+            if len(svcs) != len(ids) or len(ids) != len(set(ids)) or set(ids) != set(EXPECTED_HEALTH_SERVICES):
                 issues.append(f"统一状态灯四服务不完整或重复: {ids}")
+            statuses = [s.get("status") for s in svcs if isinstance(s, Mapping)]
+            counts = {k: statuses.count(k) for k in ("green", "yellow", "red")}
+            if report.get("counts") != counts or full_overall != "green" or counts["green"] != len(EXPECTED_HEALTH_SERVICES):
+                issues.append("统一状态灯四服务未全部正常或统计不一致")
             if earlier_failed and full_overall == "green":
                 issues.append("前序校验已发现异常，但统一状态灯 overall_status 仍为 green")
 
@@ -938,7 +990,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--new-batch-expected", type=int, default=DEFAULT_NEW_BATCH_EXPECTED)
     p.add_argument("--legacy-batch-expected", type=int, default=DEFAULT_LEGACY_BATCH_EXPECTED)
     p.add_argument("--expected-plan-sha256", default=None, help="可选：核对首日初始计划 SHA-256")
-    p.add_argument("--now", default=None, help="可选：覆盖核验北京时间 ISO 字符串")
+    p.add_argument("--now", default=None, help="离线核验北京时间 ISO 字符串，默认应结日 22:00；联验状态灯时请传快照核验时刻")
     p.add_argument("--monitor-snapshot", type=Path, default=None)
     p.add_argument("--refresh-status", type=Path, default=None)
     p.add_argument("--fund-review-status", type=Path, default=None)

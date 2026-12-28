@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import closing, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from tools import execution_deviation as ed
 
@@ -448,6 +449,29 @@ class ExecutionDeviationTests(unittest.TestCase):
         m_part = ed.compute_metrics(high_partial, span_trading_days=242)
         self.assertEqual(m_part["alerts"]["alert_level"], "yellow")
         self.assertIn("HIGH_PARTIAL_FILL_RATIO", {f["code"] for f in m_part["alerts"]["flags"]})
+
+    def test_sqlite_references_reject_invalid_fees_counts_and_prices(self):
+        source = self.root / "invalid.sqlite"
+        ledger = self.root / "untouched.sqlite"
+        with closing(sqlite3.connect(source)) as db:
+            db.execute("CREATE TABLE forward_settlements(settle_key,target_day,strategy_id,code,fill_count,fills_json)")
+            db.execute("CREATE TABLE forward_plans(plan_key,target_day,strategy_id,code,signal_close,orders_json)")
+            for count, fee in [(2, 0), (1, -1), (1, True), (1, "NaN")]:
+                fills = [dict(side="buy", price=1, shares=100, fee=fee)]
+                db.execute("DELETE FROM forward_settlements")
+                db.execute("INSERT INTO forward_settlements VALUES('k','2026-12-28','s','588170',?,?)",
+                           (count, json.dumps(fills)))
+                db.commit()
+                with self.assertRaises(ValueError):
+                    ed.import_paper_orders(ledger, source)
+            for close, price in [("inf", None), (1, 0), (1, True), (1, "NaN")]:
+                db.execute("DELETE FROM forward_plans")
+                db.execute("INSERT INTO forward_plans VALUES('k','2026-12-28','s','588170',?,?)",
+                           (close, json.dumps([dict(action="open_buy", price=price, shares=100)])))
+                db.commit()
+                with self.assertRaises(ValueError):
+                    ed.import_paper_orders(ledger, source, source_kind="sqlite_plans")
+        self.assertFalse(ledger.exists())
 
     def test_import_paper_from_sqlite_and_cli_round_trip(self) -> None:
         pf_db = self.root / "paper_forward.sqlite"
@@ -951,6 +975,11 @@ class ExecutionDeviationTests(unittest.TestCase):
                 "actual_status": "missed", "actual_shares": 0, "actual_fee": 0,
             })
             good_jsonl.write_text("\n".join([row0, row0, row1]) + "\n", encoding="utf-8")
+            if ledger_suffix == ".jsonl":
+                original = ledger.read_bytes()
+                with patch.object(ed.os, "fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                    ed.import_actual_records(ledger, good_jsonl)
+                self.assertEqual(ledger.read_bytes(), original)
             res_ok = ed.import_actual_records(ledger, good_jsonl)
             self.assertTrue(res_ok["ok"])
             self.assertEqual(res_ok["inserted"], 2)

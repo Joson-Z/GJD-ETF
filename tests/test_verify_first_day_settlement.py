@@ -213,11 +213,13 @@ def _create_synthetic_fixture(
                 "expected_count": b_slots,
                 "settled_count": b_settled,
                 "trade_fill_count": b_fills,
+                "next_plan_day": NEXT_DAY,
                 "next_plan_expected": b_slots,
                 "next_plan_actual": b_next,
             }
             leaderboards[bid] = {
                 "batch_id": bid,
+                "frozen": False,
                 "latest_complete_day": DUE_DAY,
                 "primary_benchmark_available": True,
                 "primary_benchmark_source": "history.sqlite:sh000300" if bad_benchmark_code else pf_bench.SOURCE,
@@ -239,10 +241,12 @@ def _create_synthetic_fixture(
         "expected_count": total_expected if shrink_site_totals_with_missing_batch or (include_new_batch and include_legacy_batch) else 40,
         "settled_count": total_settled,
         "trade_fill_count": total_fills,
+        "next_plan_day": NEXT_DAY,
         "next_plan_expected": total_expected if shrink_site_totals_with_missing_batch or (include_new_batch and include_legacy_batch) else 40,
         "next_plan_actual": total_next_plan,
         "batch_reports": batch_reports,
         "leaderboards": leaderboards,
+        "leaderboard": leaderboards.get(NEW_BATCH),
     }
     site_path.write_text(json.dumps(site_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -261,6 +265,58 @@ def _create_synthetic_fixture(
 
 
 class VerifyFirstDaySettlementTests(unittest.TestCase):
+    def test_replaced_keys_or_versions_fail_even_when_all_counts_match(self) -> None:
+        for mutation in (
+            "UPDATE forward_states SET rule_version=99",
+            "UPDATE forward_settlements SET code='999999' WHERE code='510300'",
+            "UPDATE forward_plans SET plan_key=plan_key||'x' WHERE target_day='2026-12-29'",
+            "UPDATE forward_plans SET signal_day=target_day",
+        ):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                db_path, site, _ = _create_synthetic_fixture(Path(tmp))
+                with closing(sqlite3.connect(db_path)) as db, db:
+                    db.execute(mutation)
+                result = vf.verify_first_day_settlement(ledger_path=db_path, site_json_path=site)
+                self.assertFalse(result["ok"])
+                self.assertFalse(next(c["ok"] for c in result["checks"] if c["name"] == "settlements_and_plans"))
+
+    def test_missing_frozen_or_misaligned_publication_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path, site, _ = _create_synthetic_fixture(Path(tmp))
+            original = site.read_text(encoding="utf-8")
+            for change in (
+                lambda obj: obj.pop("leaderboards"),
+                lambda obj: obj["leaderboards"][LEGACY_BATCH].update(frozen=True),
+                lambda obj: obj.update(leaderboard=obj["leaderboards"][LEGACY_BATCH]),
+                lambda obj: obj.update(next_plan_day=START_DAY),
+                lambda obj: obj["batch_reports"][NEW_BATCH].pop("trade_fill_count"),
+            ):
+                obj = json.loads(original)
+                change(obj)
+                site.write_text(json.dumps(obj), encoding="utf-8")
+                result = vf.verify_first_day_settlement(ledger_path=db_path, site_json_path=site)
+                self.assertFalse(result["ok"], vf.render_text_report(result))
+
+    def test_optional_full_health_requires_four_green_services(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path, site, _ = _create_synthetic_fixture(Path(tmp))
+            health = Path(tmp) / "health.json"
+            for service_status, overall, hour, expected in (
+                ("green", "green", 21, True), ("red", "red", 21, False),
+                ("red", "green", 21, False), ("green", "green", 18, False),
+            ):
+                snapshot = {
+                    "schema_version": vf.HEALTH_SCHEMA_VERSION,
+                    "as_of": f"{DUE_DAY}T{hour}:30:00+08:00",
+                    "overall_status": overall,
+                    "services": [{"id": s, "status": service_status} for s in vf.EXPECTED_HEALTH_SERVICES],
+                    "counts": {s: 4 if s == service_status else 0 for s in ("red", "yellow", "green")},
+                }
+                health.write_text(json.dumps(snapshot), encoding="utf-8")
+                result = vf.verify_first_day_settlement(
+                    ledger_path=db_path, site_json_path=site, system_health_json=health)
+                self.assertEqual(result["ok"], expected, vf.render_text_report(result))
+
     def test_full_pass_with_temp_rehearsal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path, site_path, bench_path = _create_synthetic_fixture(Path(tmp))

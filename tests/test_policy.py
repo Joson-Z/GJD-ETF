@@ -64,6 +64,10 @@ class PolicyTests(unittest.TestCase):
         )
         bond_swap["title"] = "中国人民银行设立债市非银大额赎回互换便利"
         self.assertIsNone(policy.classify(bond_swap))
+        bond_swap["body"] = ["中国人民银行决定设立互换便利，面向符合条件的证券基金保险公司开展操作。"]
+        self.assertIsNone(policy.classify(bond_swap))
+        bond_swap["body"].append("继续实施证券基金保险公司互换便利（SFISF）。")
+        self.assertIn("证券基金保险公司互换便利", policy.classify(bond_swap)["measure"])
 
         equity_swap = article(
             "https://www.pbc.gov.cn/zhengcehuobisi/2026110317000012345/index.html",

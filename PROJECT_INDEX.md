@@ -11,6 +11,7 @@
 | 修改 QQ 投递 | [投递状态](etf_monitor/push.py)、[QQ 客户端](etf_monitor/qq.py) | [监控测试](tests/test_monitor.py)、同一时点不重复发送 |
 | 场外基金退出复核 | `etf_monitor/fund_review.py`、[检查与停用](README.md#场外基金仓位复核) | `tests/test_fund_review.py`，同日净值、只退不进、4只合并总览 |
 | 多源极速行情与个人量化回测原型 | `tools/quant_engine.py`、`tools/splits.py` | `tests/test_quant_engine.py`，双源量对齐、除权份额修复、T+1 与零未来函数 |
+| 本地极速批量行情（仅本地分析，禁上云） | `tools/local_quotes.py` | `tests/test_local_quotes.py`，东财 `push2` 批量主源 + 腾讯 `qt.gtimg.cn` 自动兜底与 502/403/429 短冷却熔断；严禁接入云端 `etf_monitor/` |
 | 纸面前瞻台账、多策略与排行榜（P0-P2） | `tools/paper_forward.py`、`tools/paper_forward_integrity.py`、`tools/paper_forward_strategies.py`、`tools/paper_forward_leaderboard.py`、`tools/pull_paper_forward.py` | `tests/test_paper_forward.py`、`tests/test_paper_forward_integrity.py`、`tests/test_paper_forward_strategies.py`、`tests/test_paper_forward_leaderboard.py`，单快照、逐键对账、Q004/Q005、全量台账榜单 |
 | 五策略历史回放与全收益基准 | [只读回放](tools/paper_forward_replay.py)、[独立 H00300 缓存](tools/paper_forward_benchmark.py)、[运行方法](README.md#五策略历史回放与全收益基准) | [回放测试](tests/test_paper_forward_replay.py)、[基准测试](tests/test_paper_forward_benchmark.py)，份额滞后、公告采集时间、拆分与分红，基准缺失只暂停排名 |
 | Q006 v1 组合策略离线回测与消融（研究态） | `tools/q006_replay.py`、`tools/q006_ablation.py` | `tests/test_q006_replay.py`、`tests/test_q006_ablation.py`，只读快照复现、原五套对账、消融隔离与零未来函数，结果仅写 `data/q006-v1/` |
@@ -19,6 +20,7 @@
 | 统一状态灯与人工成交偏差追踪（离线原型） | `tools/system_health.py`、`tools/execution_deviation.py` | `tests/test_system_health.py`、`tests/test_execution_deviation.py`，交易日历防误报、脱敏聚合与滑点漏单统计 |
 | 国家队资金信号 R1/R2 离线研究（只读） | `tools/national_team_signal_study.py`、`tools/national_team_risk_study.py` | `tests/test_national_team_signal_study.py`、`tests/test_national_team_risk_study.py`，因果协变量匹配、多重检验校正与分年度复核，结果仅写 `data/national-team-study-r2/` |
 | 首日结算只读验收脚本（离线运维） | `tools/verify_first_day_settlement.py` | `tests/test_verify_first_day_settlement.py`，全程 SQLite `?mode=ro`、双批次独立对账、`H00300` 覆盖、状态灯联验及临时库偏差导入演练 |
+| 五策略验证进度卡与 20 日自动报告（本地预览） | `tools/strategy_validation.py`、[页面模板](tools/app.html)（默认关闭，仅 `?sv_preview=1` 启用） | `tests/test_strategy_validation.py`、`tools/check_strategy_validation_ui.py`，只读隔离台账、截止日零未来泄漏、幂等留痕、360px/390px/1280px 验收，产物仅写 `data/strategy-validation-local/` |
 | 改价格预警 | [实时快照](etf_monitor/quotes.py) → [规则与事件](etf_monitor/alerts.py) → [同源 API](etf_monitor/alerts_api.py) | [预警测试](tests/test_alerts.py)、观察规则授权与去重 |
 | 改手机首页 | [页面模板](tools/app.html)、[数据打包](tools/dashboard.py) | [首页验收](tools/check_dashboard.py)、[预警交互](tools/check_alerts_ui.py) |
 | 补采历史数据 | [日内数据](tools/guanchao_daily.py)、[历史库](tools/history.py)、[云端采集](tools/cloud_collect.py) | [更新测试](tests/test_history_update.py)、[截止日测试](tests/test_cloud_collect.py) |
