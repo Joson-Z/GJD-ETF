@@ -174,6 +174,25 @@ class SystemHealthTests(unittest.TestCase):
         pf.write_text(json.dumps(_healthy_pf_payload(session_day)), encoding="utf-8")
         return {"monitor": mon, "refresh": ref, "fund": fr, "pf": pf}
 
+    def test_batch_membership_totals_and_state_conflicts(self):
+        for patch in (
+            {"batch_reports": None}, {"expected_count": 40, "settled_count": 40},
+            {"settled_count": 26}, {"state": "blocked"}, {"state": "waiting"},
+            {"leaderboards": {"cmp-2026-12-25": {}, "missing": {}}},
+            {"primary_batch_id": "missing"}, {"next_plan_expected": None},
+        ):
+            result = sh.evaluate_paper_forward(
+                now=_dt("2026-12-28T21:30:00"),
+                paper_forward_json={**_healthy_pf_payload("2026-12-28"), **patch})
+            self.assertEqual(result["status"], "red", patch)
+        snap = _healthy_pf_payload("2026-12-28")
+        self.assertEqual(sh.evaluate_paper_forward(
+            now=_dt("2026-12-28T21:30:00"), paper_forward_json=snap,
+            expected_batch_ids=["cmp-2026-12-25", "missing"])["status"], "red")
+        del snap["batch_reports"]["cmp-2026-12-25"]["settled_count"]
+        self.assertEqual(sh.evaluate_paper_forward(
+            now=_dt("2026-12-28T21:30:00"), paper_forward_json=snap)["status"], "red")
+
     def test_trading_day_before_first_slot_no_false_alarm(self) -> None:
         files = self._build_healthy_bundle("2026-12-25")
         report = sh.evaluate_system_health(

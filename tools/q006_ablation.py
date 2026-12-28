@@ -2820,6 +2820,28 @@ def verify_baseline_matches_artifact(
     return {"matched": True, "diffs": []}
 
 
+def strict_window_verified(window: dict) -> bool:
+    """Require both identities and both random arms for each strategy."""
+    try:
+        for name in ("Q006_v1", "Q006_Lite_A1_no_dip"):
+            result = window["strict_matched_random"][name]
+            identity = result["identity_strict_check"]
+            if (identity["return_distortion_pp"] != 0 or identity["mdd_distortion_pp"] != 0
+                    or identity["cash_conserved"] is not True
+                    or identity["fractional_share_violations"] != 0 or identity["close_fallback_count"] != 0):
+                return False
+            for arm in ("random_timing_and_selection", "matched_timing_random_selection"):
+                audit = result[arm]["execution_audit"]
+                if (audit["fractional_share_violations"] != 0 or audit["close_fallback_count"] != 0
+                        or audit["all_cash_conserved"] is not True
+                        or not 0 <= audit["max_slot_cost_yuan_observed"] <= 10000
+                        or not 0 <= audit["max_portfolio_cost_yuan_observed"] <= 20000):
+                    return False
+    except (KeyError, TypeError):
+        return False
+    return True
+
+
 def run_ablation_study(
     input_dir: Path,
     q006_dir: Path,
@@ -3046,6 +3068,8 @@ def run_ablation_study(
 
     # 8. Verify fixed input SHA-256 AFTER running
     post_hashes = q6.verify_input_hashes(input_dir)
+    strict_checks = [strict_window_verified(w) for w in
+                     (a6_full_year, *(p["a6_matched_exposure"] for p in periods_out), h2_indep_a6)]
 
     payload: dict[str, object] = {
         "kind": "q006_v1_ablation_and_stability_study",
@@ -3084,8 +3108,11 @@ def run_ablation_study(
             "all_variants_independent_recomp_ok": all(
                 bool(r["independent_recomp_ok"]) for r in full_year_raw.values()
             ),
+            "strict_windows_passed": strict_checks,
             "all_passed": (
-                bool(baseline_check["matched"])
+                len(strict_checks) == 2 + len(INDEPENDENT_PERIODS)
+                and all(strict_checks)
+                and bool(baseline_check["matched"])
                 and bool(pre_hashes["all_ok"])
                 and bool(post_hashes["all_ok"])
                 and all(bool(r["independent_recomp_ok"]) for r in full_year_raw.values())
@@ -3169,6 +3196,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     ver = result["verification"]
     print(f"Q006 ablation study complete: all_passed={ver['all_passed']}, out={args.out_json}")
+    if not ver["all_passed"]:
+        raise SystemExit("Q006 verification failed")
     fy = result["full_year"]["variants"]
     for name, row in fy.items():
         d = row.get("delta_vs_baseline") or {}

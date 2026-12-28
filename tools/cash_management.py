@@ -14,8 +14,7 @@ Methodological boundaries:
   backtests.
 - Model B (``money_etf_t0_causal``) enforces strict causal cash sequencing
   (P1-03): required cash + fee reserve for day-T opening buys MUST already be
-  free cash BEFORE day-T open (via T-1 pre-planned redemption or an ex-ante
-  always-reserved working cash buffer), NEVER via retroactive same-day
+  free cash BEFORE day-T open via an ex-ante working cash buffer. Never use
   intraday MMF liquidation. Accrued vs settled end-of-period interest is
   reported separately for both Model A and Model B.
 """
@@ -87,7 +86,7 @@ SIMULATION_DISCLAIMER = (
     "并非历史真实逆回购利率或货币ETF真实盘口回测（本地快照未收录GC001/R-001分时利率与"
     "511880/511990净值及折溢价序列）。原策略0%计息基线完全未改动，现金收益作为严格解耦"
     "的叠加层单独核算，不回流策略交易本金。Model B 主口径采用严格因果现金时序"
-    "（money_etf_t0_causal，P1-03 整改后零开盘前资金缺口），旧版事后日内赎回仅保留作诊断对照。"
+    "（money_etf_t0_causal），收盘计划预留、盘中赎回及14:50逆回购仅作事后对照。"
 )
 
 
@@ -125,9 +124,9 @@ class MoneyEtfConfig:
 
     Funding modes:
     - ``"working_cash_buffer"`` (causal, default): permanently holds ``working_cash_buffer_yuan``
-      in free broker cash (replenished at T pre-15:00 close whenever depleted below buffer),
+      in free broker cash (rebalanced after opening buys and before limit orders),
       requiring zero T-1 plan logs and zero 14:55 pre-close signal estimation.
-    - ``"t1_plan_prefund"`` (causal, requires exact T-1 plan logs): reads T-1 planned buy
+    - ``"t1_plan_prefund"`` (diagnostic only, requires T-1 closing plans): reads T-1 planned buy
       orders (``signal_day == T-1``) and redeems MMF on T-1 before 15:00 close with
       ``open_gap_buffer_pct`` + ``etf_fee_reserve_rate`` + upfront MMF friction reservation
       so day-T opening buys are 100% funded BEFORE day-T open. Fails closed if plans absent.
@@ -391,6 +390,8 @@ def reconstruct_daily_cash_records(
     plans_by_signal: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     if plans is not None:
         for p in plans:
+            if p.get("signal_day") and str(p["signal_day"]) >= str(p["target_day"]):
+                raise ValueError("计划信号必须早于执行日")
             plans_by_target[str(p["target_day"])].append(p)
             if p.get("signal_day"):
                 plans_by_signal[str(p["signal_day"])].append(p)
@@ -493,7 +494,13 @@ def reconstruct_daily_cash_records(
                 planned_buy_budget=planned_buy_total,
                 unfilled_limit_reserved=sum(slot_unfilled.values()),
                 has_buy_plan=has_buy_plan,
-                has_exact_plan_logs=(plans is not None),
+                has_exact_plan_logs=bool(plans_by_signal) and all(
+                    any(p.get("signal_day") and p["code"] == code
+                        and p.get("action") == action and float(p.get("budget_yuan") or 0) > 0
+                        for p in plans_by_target.get(day, []))
+                    for action, costs in (("open_buy", slot_open_buy), ("limit_buy", slot_limit_buy))
+                    for code, amount in costs.items() if amount > 0
+                ),
                 next_day_planned_open_buy_budget=sum(slot_next_open.values()),
                 next_day_planned_limit_buy_budget=sum(slot_next_limit.values()),
                 sod_slot_cash=sod_slot,
@@ -880,7 +887,8 @@ def simulate_overnight_repo_1d(
 
     out: dict[str, Any] = {
         "model": "overnight_repo_1d",
-        "is_causal": True,
+        "is_causal": config.sweep_timing != "pre_close_1450",
+        "diagnostic_only": config.sweep_timing == "pre_close_1450",
         "simulation_type": "rate_sensitivity_mechanism_simulation",
         "config": asdict(config),
         "total_occupancy_days": total_occ_days,
@@ -929,36 +937,9 @@ def _simulate_money_etf_sleeve_causal(
     *,
     working_buffer_yuan: float,
 ) -> dict[str, Any]:
-    """Run strictly causal T+0 Money ETF sweep on a single cash sleeve (pooled or single slot).
-
-    Causal execution clock on trading day T:
-    1) 09:25 Pre-Open Check:
-       ``pre_open_free = sod_cash - mmf_pos``. Opening buys (``open_buy``) MUST be covered
-       by ``pre_open_free`` alone — NEVER via retroactive intraday MMF selling! Any deficit
-       is logged as a hard ``pre_open_shortfall`` event.
-    2) 09:30-15:00 Intraday Limit-Buy Window:
-       ``free_after_open = pre_open_free - open_buy``. Resting/filled intraday limit buys
-       require ``limit_buy + unfilled_res``. If ``allow_intraday_t0_for_limits=True`` AND
-       ``intraday_t0_liquidity_ok=True``, intraday T+0 MMF sell may cover ONLY this limit
-       buy need (with explicit upfront spread+commission fee reservation); otherwise any
-       deficit is logged as an ``intraday_limit_shortfall``.
-    3) 14:55 Pre-Close Reservation & Rebalancing (preparing for T+1 open):
-       Computes strictly causal ``next_day_reserve`` from either:
-       - ``t1_plan_prefund``: T's own closing plans for T+1 (``signal_day == T``) with
-         ``open_gap_buffer_pct`` + ``etf_fee_reserve_rate`` safety margin.
-       - ``working_cash_buffer``: constant ex-ante rule-derived ``working_buffer_yuan``.
-       If ``mmf_pos > max_mmf_eod = max(0, eod_cash - unfilled_res - next_day_reserve)``,
-       redeems integer lots at T pre-15:00 close with upfront exit-fee reservation
-       (``lot * (1 - friction_rate)``) so redemption is confirmed on T and cash is 100%
-       available BEFORE T+1 09:25 open.
-       If cooldown satisfied, buys new integer lots with upfront entry-fee reservation
-       (``lot * (1 + friction_rate) <= avail_to_buy``).
-    4) Accrual & Settled-vs-Accrued Split:
-       Accrues ``cal_days`` ("算头不算尾" capped at ``end_day``). Interest whose settlement
-       session ``next_session <= end_day`` enters ``settled_cash_interest``; interest on
-       ``end_day`` itself enters ``accrued_unsettled_interest``; post-window weekend days
-       (e.g. Sat/Sun after Friday 2026-12-25) are tracked as memo-only
-       ``post_window_weekend_accrual`` and excluded from 1-year net return.
+    """Debit cumulative fees before the open, then size the working buffer
+    without closing data. Plan-based and intraday redemptions use future
+    observations and are exported only as diagnostic counterfactuals.
     """
     friction_rate = config.spread_bps_per_switch / 10000.0 + config.commission_rate
     mmf_lots: list[tuple[int, float]] = []
@@ -1004,8 +985,11 @@ def _simulate_money_etf_sleeve_causal(
         next_sess = next_session_series[idx]
 
         # 1) 09:25 PRE-OPEN CHECK: opening buys MUST be covered by pre-existing free cash!
-        pre_open_free = sod_cash - mmf_pos
-        if open_buy > 1e-9 and pre_open_free < open_buy - 1e-6:
+        # The replay contains no overlay fees. Debit every prior switch once.
+        # Interest stays outside the trading account (no reinvestment).
+        prior_fees = total_spread_drag + total_commission
+        pre_open_free = sod_cash - mmf_pos - prior_fees
+        if pre_open_free < open_buy - 1e-6:
             pre_open_shortfalls.append(
                 {
                     "day": day,
@@ -1068,7 +1052,8 @@ def _simulate_money_etf_sleeve_causal(
             return sell_amt - fric
 
         # 2) 09:30-15:00 INTRADAY LIMIT-BUY WINDOW
-        if intraday_limit_need > 1e-9 and free_after_open < intraday_limit_need - 1e-6:
+        if ((config.allow_intraday_t0_for_limits or config.funding_mode == "t1_plan_prefund")
+                and intraday_limit_need > 1e-9 and free_after_open < intraday_limit_need - 1e-6):
             if config.allow_intraday_t0_for_limits and config.intraday_t0_liquidity_ok and mmf_pos > 1e-9:
                 net_raised = _redeem_causal(intraday_limit_need - free_after_open, is_t1_prefund=False)
                 if free_after_open + net_raised < intraday_limit_need - 1e-6:
@@ -1090,7 +1075,10 @@ def _simulate_money_etf_sleeve_causal(
                     }
                 )
 
-        # 3) 14:55 PRE-CLOSE CAUSAL RESERVATION FOR NEXT TRADING DAY T+1
+        # Only the diagnostic uses closing plans/closing cash. In the primary
+        # model size the sweep after the open and before resting limit orders.
+        # Ignore all same-day sales. Today's later fills can reset tomorrow's
+        # cooldown but cannot affect today's sweep.
         if config.funding_mode == "t1_plan_prefund":
             next_open_bud = next_open_plan_series[idx] if idx + 1 < n else 0.0
             next_lim_bud = next_limit_plan_series[idx] if idx + 1 < n else 0.0
@@ -1100,12 +1088,19 @@ def _simulate_money_etf_sleeve_causal(
         else:  # working_cash_buffer (always reserved, including on final day -> zero window-end lookahead)
             next_day_reserve = working_buffer_yuan
 
-        max_mmf_eod = max(0.0, eod_cash - unfilled_res - next_day_reserve)
+        opening_sweep = (config.funding_mode == "working_cash_buffer"
+                         and not config.allow_intraday_t0_for_limits)
+        # The previous session's plan is known now, before fill / cancel outcomes.
+        reserved_limit = next_limit_plan_series[idx - 1] if idx else 0.0
+        cash_at_sweep = (sod_cash - open_buy - reserved_limit if opening_sweep
+                         else eod_cash - unfilled_res)
+        max_mmf_eod = max(0.0, cash_at_sweep - prior_fees - day_fric - next_day_reserve)
         if mmf_pos > max_mmf_eod + 1e-9:
             _redeem_causal(mmf_pos - max_mmf_eod, is_t1_prefund=True)
 
-        # Anti-churn cooldown update
-        if buy_cash > 1e-9 or redeemed_today:
+        # Lock proceeds from today's redemption against a same-day round trip.
+        known_buy = open_buy if opening_sweep else buy_cash
+        if known_buy > 1e-9 or redeemed_today:
             quiet_days = 0
             days_blocked_by_buy += 1
         else:
@@ -1113,7 +1108,7 @@ def _simulate_money_etf_sleeve_causal(
 
         # Buy new MMF lots with explicit upfront entry-fee reservation:
         # buy_amt * (1 + friction_rate) <= avail_to_buy
-        avail_to_buy = max_mmf_eod - mmf_pos
+        avail_to_buy = 0.0 if redeemed_today else max_mmf_eod - mmf_pos
         unit_cost_with_fee = config.lot_yuan * (1.0 + friction_rate)
         candidate_buy = math.floor((avail_to_buy + 1e-9) / unit_cost_with_fee) * config.lot_yuan if avail_to_buy > 0 else 0.0
         if candidate_buy >= config.lot_yuan:
@@ -1129,9 +1124,22 @@ def _simulate_money_etf_sleeve_causal(
                 day_fric += fric
                 day_buy_amt = candidate_buy
                 buy_switches += 1
-            elif buy_cash <= 1e-9 and not redeemed_today:
+            elif known_buy <= 1e-9 and not redeemed_today:
                 days_blocked_by_cooldown += 1
 
+        if opening_sweep:
+            # Compare actual limit needs with the cash remaining after the sweep.
+            # No retroactive redemption based on the eventual fill.
+            remaining = sod_cash - open_buy - mmf_pos - prior_fees - day_fric
+            intraday_limit_need = max(intraday_limit_need, reserved_limit)
+            if intraday_limit_need > 0 and remaining < intraday_limit_need - 1e-6:
+                intraday_limit_shortfalls.append({
+                    "day": day, "available_free_yuan": round(remaining, 2),
+                    "required_limit_yuan": round(intraday_limit_need, 2),
+                    "deficit_yuan": round(intraday_limit_need - remaining, 2),
+                })
+            if limit_buy > 0:
+                quiet_days = 0
         assert mmf_pos <= max_mmf_eod + 1e-6, f"Causal MMF over-allocation on {day}: {mmf_pos} > {max_mmf_eod}"
 
         # 4) Accrual & Settled vs Accrued split
@@ -1166,7 +1174,9 @@ def _simulate_money_etf_sleeve_causal(
                 "mmf_buy_yuan": round(day_buy_amt, 2),
                 "mmf_sell_t1_prefund_yuan": round(day_sell_t1_amt, 2),
                 "mmf_sell_intraday_limit_yuan": round(day_sell_limit_amt, 2),
-                "redemption_confirmed_before_next_open": (day_sell_t1_amt > 0.0),
+                "prior_overlay_fees_yuan": round(prior_fees, 4),
+                "sweep_basis": "post_open" if opening_sweep else "diagnostic_close",
+                "redemption_confirmed_before_next_open": opening_sweep and day_sell_t1_amt > 0.0,
                 "mmf_pos_yuan": round(mmf_pos, 2),
                 "accrual_calendar_days": cal_days,
                 "settled_in_window": (next_sess <= end_day),
@@ -1402,16 +1412,16 @@ def simulate_money_etf_t0_causal(
     closed_by_year: Mapping[int, set[date]] | None = None,
     include_daily_log: bool = False,
 ) -> dict[str, Any]:
-    """Model B: T+0 money market ETF overlay simulation (strict causal primary, naive diagnostic optional).
+    """Model B: only the working buffer without intraday redemption is causal.
 
-    - ``funding_mode == "t1_plan_prefund"`` requires exact T-1 plan logs on ``records``
+    - ``funding_mode == "t1_plan_prefund"`` is diagnostic only and requires T-1 plan logs on ``records``
       (fails closed with ``ValueError`` if absent!).
     - ``funding_mode == "working_cash_buffer"`` reserves ``working_cash_buffer_yuan`` at all
       times with zero future peeking and zero 14:55 pre-close estimation.
     - ``funding_mode == "naive_intraday_upper_bound"`` runs the non-causal diagnostic only
       (tagged ``is_causal=False, diagnostic_only=True``).
     """
-    if config.funding_mode == "t1_plan_prefund" and not all(r.has_exact_plan_logs for r in records):
+    if config.funding_mode == "t1_plan_prefund" and (not records or not all(r.has_exact_plan_logs for r in records)):
         raise ValueError(
             "funding_mode='t1_plan_prefund' requires exact T-1 plan logs (plans-and-fills.json); "
             "refusing to peek at same-day fills."
@@ -1424,7 +1434,8 @@ def simulate_money_etf_t0_causal(
     next_sessions = [next_official_trading_day(d, closed).isoformat() for d in days]
     total_cal_days = sum(accrual_days)
     n = len(records)
-    is_causal = config.funding_mode != "naive_intraday_upper_bound"
+    is_causal = (config.funding_mode == "working_cash_buffer"
+                 and not config.allow_intraday_t0_for_limits)
 
     def _run_sleeve(
         sod_s: Sequence[float],
@@ -1437,7 +1448,7 @@ def simulate_money_etf_t0_causal(
         next_limit_s: Sequence[float],
         buf_yuan: float,
     ) -> dict[str, Any]:
-        if is_causal:
+        if config.funding_mode != "naive_intraday_upper_bound":
             return _simulate_money_etf_sleeve_causal(
                 days=days,
                 sod_cash_series=sod_s,
@@ -1596,7 +1607,8 @@ def simulate_money_etf_t0_causal(
     )
 
     out: dict[str, Any] = {
-        "model": "money_etf_t0_causal" if is_causal else "money_etf_t0_naive_diagnostic",
+        "model": ("money_etf_t0_causal" if is_causal else "money_etf_t0_naive_diagnostic"
+                  if config.funding_mode == "naive_intraday_upper_bound" else "money_etf_t0_timing_diagnostic"),
         "is_causal": is_causal,
         "diagnostic_only": (not is_causal),
         "funding_mode": config.funding_mode,
@@ -1862,11 +1874,12 @@ def build_money_etf_scenarios_for_strategy(
         ]
     )
 
-    # 3) Q004 special causal contrast: 0 opening buys -> intraday T+0 sell for dip limits ONLY
+    timing_diagnostics = []
+    # 3) Q004 diagnostic: 0 opening buys -> intraday T+0 sell for dip limits ONLY
     if strategy_id == "Q004_LEFT_D_BATCH":
-        causal_scenarios.append(
+        timing_diagnostics.append(
             (
-                "mmf_causal_intradaylim_10k_mh5_1bp_1.5pct",
+                "mmf_diag_intradaylim_10k_mh5_1bp_1.5pct",
                 MoneyEtfConfig(
                     annual_rate=0.015,
                     lot_yuan=MONEY_ETF_LOT_YUAN_10K,
@@ -1877,7 +1890,7 @@ def build_money_etf_scenarios_for_strategy(
                     funding_mode="working_cash_buffer",
                     working_cash_buffer_yuan=0.0,
                     allow_intraday_t0_for_limits=True,
-                    label="因果T+0货基·Q004零开盘买·盘中限价T+0赎回·1万手·单边1bp·1.5%",
+                    label="事后对照货基·Q004零开盘买·盘中限价T+0赎回·1万手·单边1bp·1.5%",
                 ),
             )
         )
@@ -1888,9 +1901,9 @@ def build_money_etf_scenarios_for_strategy(
             sp_tag = f"{int(spread_bps)}bp" if spread_bps.is_integer() else f"{spread_bps}bp"
             for rate in MONEY_ETF_RATE_GRID:
                 pct = f"{rate * 100:.1f}pct"
-                causal_scenarios.append(
+                timing_diagnostics.append(
                     (
-                        f"mmf_causal_t1plan_10k_mh5_{sp_tag}_{pct}",
+                        f"mmf_diag_t1plan_10k_mh5_{sp_tag}_{pct}",
                         MoneyEtfConfig(
                             annual_rate=rate,
                             lot_yuan=MONEY_ETF_LOT_YUAN_10K,
@@ -1902,13 +1915,13 @@ def build_money_etf_scenarios_for_strategy(
                             open_gap_buffer_pct=DEFAULT_OPEN_GAP_BUFFER_PCT,
                             etf_fee_reserve_rate=DEFAULT_ETF_FEE_RESERVE_RATE,
                             allow_intraday_t0_for_limits=False,
-                            label=f"因果T+0货基·T-1计划预留(+5%跳空)·1万手·防抖5日·单边{sp_tag}·{rate*100:.1f}%",
+                            label=f"事后对照货基·T-1计划预留(+5%跳空)·1万手·防抖5日·单边{sp_tag}·{rate*100:.1f}%",
                         ),
                     )
                 )
-        causal_scenarios.append(
+        timing_diagnostics.append(
             (
-                "mmf_causal_t1plan_limt0_10k_mh5_1bp_1.5pct",
+                "mmf_diag_t1plan_limt0_10k_mh5_1bp_1.5pct",
                 MoneyEtfConfig(
                     annual_rate=0.015,
                     lot_yuan=MONEY_ETF_LOT_YUAN_10K,
@@ -1920,7 +1933,7 @@ def build_money_etf_scenarios_for_strategy(
                     open_gap_buffer_pct=DEFAULT_OPEN_GAP_BUFFER_PCT,
                     etf_fee_reserve_rate=DEFAULT_ETF_FEE_RESERVE_RATE,
                     allow_intraday_t0_for_limits=True,
-                    label="因果T+0货基·T-1预留开盘买+盘中限价T+0·1万手·单边1bp·1.5%",
+                    label="事后对照货基·T-1预留开盘买+盘中限价T+0·1万手·单边1bp·1.5%",
                 ),
             )
         )
@@ -1967,7 +1980,7 @@ def build_money_etf_scenarios_for_strategy(
             ),
         ),
     ]
-    return causal_scenarios, naive_diagnostics
+    return causal_scenarios, naive_diagnostics + timing_diagnostics
 
 
 def run_cash_management_study(
@@ -2165,7 +2178,7 @@ def run_cash_management_study(
             )
             repo_results[scen_id] = res
             _append_csv_row(
-                sid, label, scen_id, "overnight_repo_1d", True, cfg.sweep_timing, cfg.pooling_mode,
+                sid, label, scen_id, "overnight_repo_1d", res["is_causal"], cfg.sweep_timing, cfg.pooling_mode,
                 round(cfg.annual_rate * 100.0, 2), cfg.lot_yuan, 0.0, 0, 0.0,
                 decomp, res, wd_base_m, raw_base_m,
             )
@@ -2183,6 +2196,7 @@ def run_cash_management_study(
                 end_day=end_day,
                 closed_by_year=closed,
             )
+            assert res["is_causal"] and not res["diagnostic_only"]
             # Fail-closed P1-03 assertion: strict causal scenarios MUST have ZERO pre-open or limit shortfalls!
             if res["causal_shortfall_days"] != 0:
                 raise AssertionError(
@@ -2197,6 +2211,7 @@ def run_cash_management_study(
                 cfg.min_hold_days, cfg.working_cash_buffer_yuan, decomp, res, wd_base_m, raw_base_m,
             )
 
+        timing_results: dict[str, Any] = {}
         mmf_naive_results: dict[str, Any] = {}
         for scen_id, cfg in naive_mmf_diagnostics:
             res = simulate_money_etf_t0_causal(
@@ -2207,9 +2222,11 @@ def run_cash_management_study(
                 end_day=end_day,
                 closed_by_year=closed,
             )
-            mmf_naive_results[scen_id] = res
+            assert res["diagnostic_only"] and not res["is_causal"]
+            dest = mmf_naive_results if cfg.funding_mode == "naive_intraday_upper_bound" else timing_results
+            dest[scen_id] = res
             _append_csv_row(
-                sid, label, scen_id, "money_etf_t0_naive_diagnostic", False, cfg.funding_mode, cfg.pooling_mode,
+                sid, label, scen_id, res["model"], False, cfg.funding_mode, cfg.pooling_mode,
                 round(cfg.annual_rate * 100.0, 2), cfg.lot_yuan, cfg.spread_bps_per_switch,
                 cfg.min_hold_days, cfg.working_cash_buffer_yuan, decomp, res, wd_base_m, raw_base_m,
             )
@@ -2223,6 +2240,7 @@ def run_cash_management_study(
             "overnight_repo_1d": repo_results,
             "money_etf_t0_causal": mmf_causal_results,
             "money_etf_t0_naive_diagnostic": mmf_naive_results,
+            "money_etf_t0_timing_diagnostic": timing_results,
         }
 
     # Verify strict 0%-interest baseline immutability & input file hash integrity post-run
@@ -2236,7 +2254,7 @@ def run_cash_management_study(
 
     result = {
         "kind": "idle_cash_management_offline_study",
-        "remediation_version": "P1-03_causal_v2",
+        "remediation_version": "P1-03_causal_v3",
         "simulation_type": "rate_sensitivity_mechanism_simulation",
         "disclaimer": SIMULATION_DISCLAIMER,
         "window": calendar_summary,
@@ -2271,8 +2289,11 @@ def run_cash_management_study(
                 "default_commission_rate": 0.0,
                 "default_min_hold_days": 5,
                 "causal_funding_modes": {
-                    "working_cash_buffer": "基于各策略冻结规则的事前常备现金缓冲（Q001/Q003/Q006=2万、Q002/Q005=2.5万、Q004=1万），零未来函数、无需14:55估价",
-                    "t1_plan_prefund": "基于T-1日精确计划日志（仅Q006），在T-1日15:00前按计划预算×(1+5%跳空缓冲+2bp佣金预留)提前赎回货基，确保T日开盘前资金就位",
+                    "working_cash_buffer": "开盘买入后、限价成交前按期初现金减开盘买入、累计费用和已知限价预算调整，忽略当日卖出款。Q001/Q003/Q006=2万、Q002/Q005=2.5万、Q004=1万",
+                },
+                "timing_diagnostics_only": {
+                    "t1_plan_prefund": "使用收盘后计划模拟收盘前赎回，含前视",
+                    "allow_intraday_t0_for_limits": "缺少盘中可用时刻，仅事后诊断",
                 },
                 "upfront_fee_reservation": "买入按 lot*(1+friction_rate) 预留费率，赎回按 lot*(1-friction_rate) 计算净得款",
                 "accrual_rule": "算头不算尾；期末分离已结算息(364天)、窗口内未结算应计息(12-25当日1天)及窗口外周末备忘(12-26..27两天，不计入全年收益)",
@@ -2352,9 +2373,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         mbuf = s["money_etf_t0_causal"]["mmf_causal_buf_10k_mh5_1bp_1.5pct"]
         mnaive = s["money_etf_t0_naive_diagnostic"]["mmf_naive_diag_10k_mh5_1bp_1.5pct"]
         extra = ""
-        if "mmf_causal_t1plan_10k_mh5_1bp_1.5pct" in s["money_etf_t0_causal"]:
-            mt1 = s["money_etf_t0_causal"]["mmf_causal_t1plan_10k_mh5_1bp_1.5pct"]
-            extra = f" | T1Plan1.5%: net={mt1['total_net_income_yuan']:.2f}(sf=0)"
+        if "mmf_diag_t1plan_10k_mh5_1bp_1.5pct" in s["money_etf_t0_timing_diagnostic"]:
+            mt1 = s["money_etf_t0_timing_diagnostic"]["mmf_diag_t1plan_10k_mh5_1bp_1.5pct"]
+            extra = f" | DiagnosticT1Plan1.5%: net={mt1['total_net_income_yuan']:.2f}(sf=0)"
         print(
             f"  {sid:28s} | Repo1.5%: net={r15['total_net_income_yuan']:6.2f}(set={r15['settled_cash_interest_yuan']:6.2f},accr={r15['accrued_unsettled_interest_yuan']:.2f}) "
             f"| CausalBuf1.5%: net={mbuf['total_net_income_yuan']:6.2f}(sf=0) "

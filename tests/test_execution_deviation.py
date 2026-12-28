@@ -27,6 +27,20 @@ class ExecutionDeviationTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         return buf.getvalue()
 
+    def test_duplicate_wrong_and_ambiguous_reference_never_reassigned(self):
+        from dataclasses import replace
+        base = ("2026-12-28", "Q006", "512480", "buy", "open_buy", 1.25, 100)
+        refs = [ed.PaperReferenceOrder(k, *base, origin_order_key=k) for k in ("A", "B")]
+        rec = ed.ExecutionRecord(*base, "filled", 1.25, 100, ref_import_key="A",
+                                 origin_order_key="A", fill_seq=0)
+        for bad in (rec, replace(rec, code="510300"), replace(rec, ref_import_key="C"),
+                    replace(rec, origin_order_key="B"), replace(rec, paper_shares=200)):
+            with self.assertRaises(ValueError):
+                ed.match_paper_references(refs, [rec, bad])
+        legacy = replace(rec, ref_import_key="", origin_order_key="", fill_seq=None)
+        self.assertEqual(ed.match_paper_references(refs, [legacy]), ({}, refs))
+        self.assertEqual(ed.match_paper_references(refs[:1], [legacy])[1], [])
+
     def test_buy_sell_slippage_sign_convention(self) -> None:
         self.assertAlmostEqual(ed.directional_slippage_bps("buy", 1.000, 1.005), 50.0, places=6)
         self.assertAlmostEqual(ed.directional_slippage_bps("buy", 1.000, 0.997), -30.0, places=6)
@@ -185,6 +199,12 @@ class ExecutionDeviationTests(unittest.TestCase):
                     actual_fee=1.0,
                 ),
             )
+            with self.assertRaises(ValueError):
+                ed.append_record(ledger, saved)
+            self.assertIsNone(ed.lookup_paper_reference(
+                ledger, trade_day=first.trade_day, strategy_id=first.strategy_id,
+                code="999999", side=first.side, ref_import_key=first.import_key,
+                prefer_unmatched=False))
             st2 = ed.import_paper_orders(ledger, real_q006)
             self.assertEqual(st2, {"parsed": 53, "inserted": 0, "skipped_duplicate": 53})
             recs_after = ed.load_records(ledger)

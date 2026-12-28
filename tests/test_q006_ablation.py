@@ -106,6 +106,26 @@ class Q006AblationTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # 1. Exact baseline match to q006_replay.replay_q006 & replay-1y-q006.json
     # ------------------------------------------------------------------
+    def test_strict_window_rejects_partial_and_corrupt_random_audit(self):
+        self.assertFalse(qa.strict_window_verified({}))
+        audit = dict(fractional_share_violations=0, close_fallback_count=0,
+                     all_cash_conserved=True, max_slot_cost_yuan_observed=10000,
+                     max_portfolio_cost_yuan_observed=20000)
+        identity = dict(return_distortion_pp=0, mdd_distortion_pp=0, cash_conserved=True,
+                        fractional_share_violations=0, close_fallback_count=0)
+        result = dict(identity_strict_check=identity, random_timing_and_selection={"execution_audit": audit},
+                      matched_timing_random_selection={"execution_audit": audit})
+        w = {"strict_matched_random": {"Q006_v1": result, "Q006_Lite_A1_no_dip": result}}
+        self.assertTrue(qa.strict_window_verified(w))
+        for key, bad in (("all_cash_conserved", False), ("max_portfolio_cost_yuan_observed", 20001),
+                         ("fractional_share_violations", 1), ("close_fallback_count", 1)):
+            old = audit[key]
+            audit[key] = bad
+            self.assertFalse(qa.strict_window_verified(w))
+            audit[key] = old
+        identity["mdd_distortion_pp"] = 0.01
+        self.assertFalse(qa.strict_window_verified(w))
+
     def test_01_baseline_exact_match_synthetic_and_real(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "history.sqlite"

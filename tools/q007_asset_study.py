@@ -26,7 +26,7 @@ import statistics
 import tomllib
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -612,7 +612,7 @@ def validate_asset_data_contract(
         ("has_splits", "missing_splits"),
     )
     for flag, err in req_bool_fields:
-        if not bool(contract.get(flag, False)):
+        if contract.get(flag) is not True:
             reasons.append(err)
 
     listing_date = contract.get("official_listing_date")
@@ -620,68 +620,124 @@ def validate_asset_data_contract(
         reasons.append("missing_or_invalid_official_listing_date")
     else:
         first_bar = contract.get("first_bar_day")
-        if _is_valid_iso_date(first_bar) and str(first_bar) < str(listing_date):
+        if not _is_valid_iso_date(first_bar):
+            reasons.append("missing_or_invalid_first_bar")
+        elif str(first_bar) < str(listing_date):
             reasons.append(f"pre_listing_bar_data({first_bar}<{listing_date})")
 
-    eff_sessions = int(contract.get("effective_sessions", 0) or 0)
-    if eff_sessions < min_sessions:
+    eff_sessions = contract.get("effective_sessions")
+    if type(eff_sessions) is not int or eff_sessions < min_sessions:
         reasons.append(f"insufficient_effective_sessions({eff_sessions}<{min_sessions})")
 
-    miss_after = int(contract.get("missing_sessions_after_listing", 0) or 0)
-    if miss_after > 0:
+    miss_after = contract.get("missing_sessions_after_listing")
+    if type(miss_after) is not int or miss_after != 0:
         reasons.append(f"missing_sessions_after_listing({miss_after})")
 
     turnover = contract.get("avg_daily_turnover_yuan")
-    if turnover is None or not isinstance(turnover, (int, float)) or not math.isfinite(turnover) or float(turnover) < min_turnover_yuan:
+    if type(turnover) not in (float, int) or abs(turnover) > 1e100 or not math.isfinite(turnover) or float(turnover) < min_turnover_yuan:
         reasons.append(f"turnover_below_threshold({turnover}<{min_turnover_yuan:.0f})")
 
-    if not bool(contract.get("point_in_time_verified", False)):
+    if code == "511520" and listing_date != "2022-10-25":
+        reasons.append("listing_date_conflicts_with_verified_source")
+    if contract.get("point_in_time_verified") is not True:
         reasons.append("point_in_time_unverified")
 
     return reasons
+
+
+def _positive(value: object) -> bool:
+    return type(value) in (int, float) and 0 < value < math.inf
+
+
+def _has_provenance(row: Mapping[str, object], day: str | None = None) -> bool:
+    source = row.get("source_url") or row.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return False
+    try:
+        stamp = datetime.fromisoformat(str(row.get("available_at")))
+        if stamp.utcoffset() is None:
+            return False
+        local = stamp.astimezone(timezone(timedelta(hours=8)))
+        if day and local.date().isoformat() < day:
+            return False
+        if row.get("revised_at") is not None:
+            revised = datetime.fromisoformat(str(row["revised_at"]))
+            if revised.utcoffset() is None or revised > stamp:
+                return False  # a revision cannot masquerade as the original release
+        return True
+    except (ValueError, OverflowError):
+        return False
 
 
 def inspect_history_db_contract(
     history_db: Path,
     inventory_rows: Sequence[Mapping[str, object]],
 ) -> dict[str, dict[str, object]]:
-    """Inspect real `history.sqlite` schema & rows against Q007's 8-field data contract."""
+    """Verify each instrument against actual dated rows, never table existence alone."""
+    contracts = {}
     with closing(_open_readonly_db(history_db)) as db:
+        db.row_factory = sqlite3.Row
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        daily_cols = {r[1] for r in db.execute("PRAGMA table_info(daily)")} if "daily" in tables else set()
-        nav_ext_cols = {r[1] for r in db.execute("PRAGMA table_info(unit_nav_ext)")} if "unit_nav_ext" in tables else set()
-        has_corp_actions = "corporate_actions" in tables
 
-    has_amount_col = "amount" in daily_cols
-    has_cum_nav_col = "cum_nav" in nav_ext_cols
-    formal_specs: dict[str, dict[str, object]] = {}
-    for bucket in Q007_CORE_BUCKETS:
-        for item in Q007_TARGET_UNIVERSE[bucket]["candidate_specs"]:
-            formal_specs[str(item["code"])] = dict(item)
+        def read(table: str, key: str, value: str) -> list[dict]:
+            if table not in tables or key not in columns[table]:
+                return []
+            return [dict(r) for r in db.execute(f"SELECT * FROM {table} WHERE {key}=?", (value,))]
 
-    contracts: dict[str, dict[str, object]] = {}
-    for row in inventory_rows:
-        if row.get("kind") != "etf":
-            continue
-        code = str(row["code"])
-        spec = formal_specs.get(code, {})
-        turn_yi = row.get("avg_daily_turnover_yi")
-        turn_yuan = float(turn_yi) * 1e8 if isinstance(turn_yi, (int, float)) else 0.0
-        contracts[code] = {
-            "has_ohlcv": bool(row.get("complete_283", False)),
-            "has_amount": has_amount_col,
-            "has_shares": int(row.get("missing_units_283_count", 1) or 0) == 0 and int(row.get("total_units_rows", 0) or 0) > 0,
-            "has_unit_nav": int(row.get("total_unit_nav_rows", 0) or 0) >= int(row.get("window_283_rows", 283) or 283),
-            "has_cum_nav": has_cum_nav_col,
-            "has_dividends": has_corp_actions,
-            "has_splits": True,  # Reconciled via tools/splits.py
-            "official_listing_date": spec.get("official_listing_date"),
-            "first_bar_day": row.get("first_day"),
-            "effective_sessions": int(row.get("total_daily_rows", 0) or 0),
-            "missing_sessions_after_listing": int(row.get("missing_5y_after_listing", 0) or 0),
-            "avg_daily_turnover_yuan": round(turn_yuan, 2),
-            "point_in_time_verified": has_corp_actions and has_cum_nav_col,
-        }
+        columns = {t: {r[1] for r in db.execute(f"PRAGMA table_info({t})")}
+                   for t in ("daily", "units", "unit_nav_ext", "security_metadata", "corporate_actions")}
+        sessions = {r["day"] for r in read("daily", "symbol", "sh000300")
+                    if _is_valid_iso_date(r.get("day"))}
+        for row in inventory_rows:
+            if row.get("kind") != "etf":
+                continue
+            code = str(row["code"])
+            symbol = ("sh" if code.startswith("5") else "sz") + code
+            metadata = read("security_metadata", "code", code)
+            meta = metadata[0] if len(metadata) == 1 else {}
+            listing = meta.get("official_listing_date")
+            valid_listing = _is_valid_iso_date(listing)
+            expected = {d for d in sessions if valid_listing and d >= listing}
+            daily = read("daily", "symbol", symbol)
+            units = read("units", "code", code)
+            nav = read("unit_nav_ext", "code", code)
+            actions = read("corporate_actions", "code", code)
+
+            def covered(rows: list[dict], *fields: str) -> bool:
+                return (bool(expected) and len(rows) == len(expected)
+                        and {r.get("day") for r in rows} == expected
+                        and all(_positive(r.get(k)) for r in rows for k in fields))
+
+            traded = {r["day"] for r in daily if _is_valid_iso_date(r.get("day"))}
+            has_amount = covered(daily, "amount")
+            # Empty event histories require a sourced, dated attestation of coverage.
+            through = meta.get("actions_verified_through")
+            verified = (bool(expected) and _is_valid_iso_date(through) and through >= max(expected)
+                        and {"action_type", "ex_day", "cash_per_share", "split_ratio",
+                             "source_url", "available_at"} <= columns["corporate_actions"]
+                        and all(r.get("action_type") in ("dividend", "split")
+                                and _is_valid_iso_date(r.get("ex_day")) and r["ex_day"] >= listing
+                                and _positive(r.get("cash_per_share" if r["action_type"] == "dividend"
+                                                    else "split_ratio"))
+                                and _has_provenance(r) for r in actions))
+            contracts[code] = {
+                "has_ohlcv": covered(daily, "open", "high", "low", "close", "volume")
+                    and all(r["low"] <= min(r["open"], r["close"])
+                            <= max(r["open"], r["close"]) <= r["high"] for r in daily),
+                "has_amount": has_amount,
+                "has_shares": covered(units, "shares"),
+                "has_unit_nav": covered(nav, "unit_nav"),
+                "has_cum_nav": covered(nav, "cum_nav"),
+                "has_dividends": verified,
+                "has_splits": verified,
+                "official_listing_date": listing,
+                "first_bar_day": min(traded, default=None),
+                "effective_sessions": len(expected & traded),
+                "missing_sessions_after_listing": len(expected - traded),
+                "avg_daily_turnover_yuan": statistics.fmean(r["amount"] for r in daily) if has_amount else None,
+                "point_in_time_verified": verified and _has_provenance(meta, through)
+                    and all(_has_provenance(r, r.get("day")) for rows in (daily, units, nav) for r in rows),
+            }
     return contracts
 
 
@@ -724,7 +780,7 @@ def validate_q007_universe_coverage(
         for c in present_formal_raw:
             if asset_contracts is not None:
                 c_contract = asset_contracts.get(c)
-                if c_contract is None:
+                if not isinstance(c_contract, Mapping):
                     reasons = ["missing_contract_metadata"]
                 else:
                     reasons = validate_asset_data_contract(c, c_contract)
@@ -767,7 +823,8 @@ def validate_q007_universe_coverage(
             "required_candidate_tickers": spec["candidate_specs"],
         }
 
-    ready = len(missing_buckets) == 0
+    # Code-only inventory remains useful but can never authorize a full run.
+    ready = not missing_buckets and asset_contracts is not None and require_short_and_rate_bond is True
     report = {
         "ready_for_full_q007_backtest": ready,
         "formal_pool_only_enforced": True,
@@ -782,6 +839,10 @@ def validate_q007_universe_coverage(
     }
     if fail_closed and not ready:
         detail = f"缺少/未达标必填资产桶 {missing_buckets}"
+        if asset_contracts is None:
+            detail += "；未提供逐标的数据契约"
+        if require_short_and_rate_bond is not True:
+            detail += "；未启用短融及利率债双重检查"
         if contract_failed_codes:
             detail += f"；数据契约未通过标的 {sorted(contract_failed_codes.keys())}"
         raise MissingAssetClassError(
@@ -2119,7 +2180,10 @@ def run_full_study(
     contract_coverage_report = validate_q007_universe_coverage(
         etf_codes_present, asset_contracts=db_contracts, fail_closed=False
     )
-    gap_report = dict(code_coverage_report)
+    gap_report = dict(contract_coverage_report)
+    gap_report["inventory_missing_buckets"] = code_coverage_report["missing_buckets"]
+    gap_report["inventory_present_buckets"] = code_coverage_report["present_buckets"]
+    gap_report["code_coverage_only"] = not code_coverage_report["missing_buckets"]
     gap_report["fail_closed_gate_verified"] = fail_closed_triggered
     gap_report["fail_closed_error_message"] = fail_closed_message
     gap_report["strict_data_contract_audit"] = {
@@ -2242,8 +2306,9 @@ def run_full_study(
         "partial3_avg_corr_2h_122d": correlations["partial3_rep_2h_122d"]["avg_pairwise_corr"],
         "ready_for_full_q007_backtest": gap_report["ready_for_full_q007_backtest"],
         "ready_under_full_data_contract": gap_report["strict_data_contract_audit"]["ready_under_full_contract"],
-        "present_q007_buckets": sorted(gap_report["present_buckets"].keys()),
-        "missing_q007_buckets": gap_report["missing_buckets"],
+        "present_q007_buckets": sorted(code_coverage_report["present_buckets"].keys()),
+        "missing_q007_buckets": code_coverage_report["missing_buckets"],
+        "missing_or_incomplete_buckets_under_contract": contract_coverage_report["missing_buckets"],
         "unadjusted_dividend_gap_flags_count": len(inv["unadjusted_dividend_gap_flags"]),
         "partial_pool_stress_diagnostic_2026": {
             k: {m: v[m] for m in ("return_pct", "max_drawdown_pct", "sharpe_252_rf0", "average_exposure_pct", "trade_count", "h2_2026", "cash_interface_summary")}

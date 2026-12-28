@@ -77,6 +77,56 @@ def _valid_contract(
 
 
 class Q007AssetStudyTests(unittest.TestCase):
+    def test_contract_reads_per_symbol_values_and_availability(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "history.sqlite"
+            inv = [{"code": "512890", "kind": "etf", "complete_283": True,
+                    "avg_daily_turnover_yi": 100.0}]
+            def check():
+                return q007.inspect_history_db_contract(path, inv)["512890"]
+
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE daily(symbol,day,open,high,low,close,volume,amount,source,available_at);
+                    CREATE TABLE units(code,day,shares,source,available_at);
+                    CREATE TABLE unit_nav_ext(code,day,unit_nav,cum_nav,source,available_at);
+                    CREATE TABLE security_metadata(code,official_listing_date,source_url,available_at,actions_verified_through);
+                    CREATE TABLE corporate_actions(code,action_type,ex_day,cash_per_share,split_ratio,source_url,available_at);
+                    INSERT INTO daily VALUES ('sh000300','2026-01-05',1,1,1,1,1,1,'X','2026-01-05T17:00:00+08:00');
+                    INSERT INTO daily VALUES ('sh512890','2026-01-05',1,1,1,1,1,NULL,'X','2026-01-05T17:00:00+08:00');
+                    INSERT INTO units VALUES ('512890','2026-01-05',100,'X','2026-01-05T17:00:00+08:00');
+                    INSERT INTO unit_nav_ext VALUES ('512890','2026-01-05',1,NULL,'X',NULL);
+                    INSERT INTO security_metadata VALUES ('512890','2020-01-02','X','2026-01-06T00:00:00Z',NULL);
+                """)
+                bad = check()
+                self.assertFalse(any(bad[k] for k in ("has_amount", "has_cum_nav", "has_splits",
+                                                       "point_in_time_verified")))
+                db.executescript("""
+                    UPDATE daily SET amount=75000000 WHERE symbol='sh512890';
+                    UPDATE unit_nav_ext SET cum_nav=2, available_at='2026-01-05T20:00:00+08:00';
+                    UPDATE security_metadata SET actions_verified_through='2026-01-05';
+                """)
+                good = check()
+                self.assertEqual(good["avg_daily_turnover_yuan"], 75000000)
+                self.assertEqual(q007.validate_asset_data_contract("512890", good, min_sessions=1), [])
+                db.executescript("UPDATE units SET available_at='2026-01-05T11:00:00';")
+                self.assertFalse(check()["point_in_time_verified"])
+            finally:
+                db.close()
+
+    def test_raw_codes_and_malformed_contracts_cannot_authorize(self):
+        codes = ["512480", "510300", "512890", "518880", "511010", "511360"]
+        with self.assertRaises(q007.MissingAssetClassError):
+            q007.validate_q007_universe_coverage(codes)
+        for field, bad in (("has_amount", "false"), ("point_in_time_verified", "false"),
+                           ("effective_sessions", "invalid"), ("first_bar_day", None),
+                           ("missing_sessions_after_listing", None)):
+            contracts = {c: _valid_contract() for c in codes}
+            contracts["512890"][field] = bad
+            with self.assertRaises(q007.MissingAssetClassError, msg=field):
+                q007.validate_q007_universe_coverage(codes, asset_contracts=contracts)
+
     def test_01_split_adjusted_correlation_invariance(self) -> None:
         days = _synthetic_trading_days(25)
         rets_a = [0.01 * ((-1) ** i) + 0.004 * (i % 3 - 1) for i in range(24)]

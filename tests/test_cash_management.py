@@ -79,6 +79,22 @@ def _make_synthetic_strategy(
 
 
 class CashManagementTests(unittest.TestCase):
+    def test_fee_carry_and_empty_plan_rejection(self):
+        days = ["2026-01-05", "2026-01-06"]
+        fills = [{"day": days[1], "code": "588170", "side": "buy",
+                  "shares": 10000, "price": 1.0, "fee": 0.0}]
+        strat = _make_synthetic_strategy(days, fills, base_day="2026-01-02")
+        records = cm.reconstruct_daily_cash_records(strat, plans=[])
+        def run(mode):
+            return cm.simulate_money_etf_t0_causal(
+                strat, records, cm.MoneyEtfConfig(annual_rate=0, funding_mode=mode),
+                base_day="2026-01-02", end_day=days[-1], include_daily_log=True)
+        with self.assertRaises(ValueError):
+            run("t1_plan_prefund")
+        result = run("working_cash_buffer")
+        self.assertEqual(result["daily_log"][1]["pre_open_free_yuan"], 9996.0)
+        self.assertEqual(result["pre_open_shortfall_days"], 1)
+
     def test_01_calendar_holiday_and_weekend_occupancy(self) -> None:
         self.assertEqual(cm.repo_1d_occupancy("2026-01-05")["occupancy_days"], 1)
         self.assertEqual(cm.repo_1d_occupancy("2026-01-06")["occupancy_days"], 1)
@@ -267,7 +283,7 @@ class CashManagementTests(unittest.TestCase):
         self.assertAlmostEqual(sf0["pre_open_free_yuan"], 0.0, places=2)
         self.assertAlmostEqual(sf0["required_buy_yuan"], 11522.85, places=2)
 
-        # 2) Strict causal t1_plan_prefund reserves on Fri 2025-12-26 BEFORE Mon 2025-12-29 open -> 0 shortfalls!
+        # 2) Diagnostic t1_plan_prefund reserves on Fri 2025-12-26 BEFORE Mon 2025-12-29 open -> 0 shortfalls!
         causal_t1 = cm.simulate_money_etf_t0_causal(
             strat,
             records,
@@ -284,13 +300,15 @@ class CashManagementTests(unittest.TestCase):
             end_day="2025-12-30",
             include_daily_log=True,
         )
-        self.assertTrue(causal_t1["is_causal"])
+        self.assertFalse(causal_t1["is_causal"])
+        self.assertTrue(causal_t1["diagnostic_only"])
         self.assertEqual(causal_t1["causal_shortfall_days"], 0)
         # Fri 2025-12-26: reserves 11,600 * 1.0502 = 12,182.32 -> max MMF = 37,817.68 -> buys 30,000 (3 lots)
-        # Leaving 20,000 free cash BEFORE Mon 2025-12-29 open (>= 11,522.85)!
+        # 20,000 minus the 3 yuan entry cost remains available.
         self.assertEqual(causal_t1["daily_log"][0]["mmf_pos_yuan"], 30000.0)
-        self.assertEqual(causal_t1["daily_log"][1]["pre_open_free_yuan"], 20000.0)
+        self.assertEqual(causal_t1["daily_log"][1]["pre_open_free_yuan"], 19997.0)
         self.assertEqual(causal_t1["intraday_limit_t0_switches"], 0)
+        self.assertEqual(causal_t1["daily_log"][1]["prior_overlay_fees_yuan"], 3.0)
 
         # 3) Strict causal working_cash_buffer (20,000) without plan logs -> also 0 shortfalls!
         records_no_plans = cm.reconstruct_daily_cash_records(strat, plans=None)
@@ -312,7 +330,7 @@ class CashManagementTests(unittest.TestCase):
         self.assertEqual(causal_buf["causal_shortfall_days"], 0)
         # 50,000 - 20,000 buffer = 30,000 avail; with 1bp upfront entry fee 3 lots need 30,003 > 30,000 -> buys 2 lots (20,000)
         self.assertEqual(causal_buf["daily_log"][0]["mmf_pos_yuan"], 20000.0)
-        self.assertEqual(causal_buf["daily_log"][1]["pre_open_free_yuan"], 30000.0)
+        self.assertEqual(causal_buf["daily_log"][1]["pre_open_free_yuan"], 29998.0)
 
         # 4) Fail-closed: t1_plan_prefund refuses to run without exact plan logs
         with self.assertRaises(ValueError):
@@ -354,8 +372,8 @@ class CashManagementTests(unittest.TestCase):
         self.assertEqual(res_exact["buy_switches"], 0)
 
         # Upfront EXIT fee reservation test:
-        # Day 0 flat 50,000 -> buys 40,000 (4 lots, since 50k < 50,050 for 5 lots at 10 bps!) -> free_sod = 10,000.
-        # Day 1 intraday limit buy = 20,000 -> shortfall = 10,000.
+        # Day 0 buys 40,000 plus 40 fees, leaving 9,960 free.
+        # Day 1 intraday limit buy = 20,000 -> shortfall = 10,040.
         # At 10 bps exit friction, 1 lot nets only 9,990 < 10,000 -> MUST redeem 2 lots (20,000, net 19,980 >= 10,000)!
         fills_lim = [
             {"day": "2026-01-06", "code": "588170", "side": "buy", "order_kind": "dip_tier1", "shares": 10000, "price": 1.0, "fee": 0.0},
@@ -498,8 +516,20 @@ class CashManagementTests(unittest.TestCase):
         self.assertEqual(mmf["causal_shortfall_days"], 0)
         # Day 0: 50k - 20k buf = 30k (buys 20k due to 1bp entry fee on 30k: 30,000 < 30,003!) -> free=30k
         # Day 1: buy 15k (free=30k>=15k), eod=35k, max_eod=15k -> redeems 10k -> pos=10k
-        # Day 2: eod=41k, unfilled=12k, buf=20k -> max_eod=9k -> redeems 10k -> pos=0k
+        # Day 2: reserve the prior plan regardless of outcome, ignoring the later 6k sale.
+        self.assertEqual(mmf["daily_log"][2]["sweep_basis"], "post_open")
+        self.assertFalse(r_pre["is_causal"])
+        self.assertTrue(r_pre["diagnostic_only"])
         self.assertEqual([x["mmf_pos_yuan"] for x in mmf["daily_log"]], [20000.0, 10000.0, 0.0])
+        # Changing the later outcome and sale proceeds cannot change the opening sweep.
+        changed = _make_synthetic_strategy(days, fills[:-2] + [{
+            "day": days[2], "code": "588170", "side": "buy", "order_kind": "limit_buy",
+            "shares": 100, "price": 1.0, "fee": 0.0}], base_day="2026-01-02")
+        alt = cm.reconstruct_daily_cash_records(changed, plans=[dict(plans[0], status="filled")])
+        other = cm.simulate_money_etf_t0_causal(
+            changed, alt, cm.MoneyEtfConfig(**mmf["config"]),
+            base_day="2026-01-02", end_day=days[-1], include_daily_log=True)
+        self.assertEqual(other["daily_log"][2]["mmf_pos_yuan"], mmf["daily_log"][2]["mmf_pos_yuan"])
 
     def test_07_money_etf_friction_and_anti_churn_guard(self) -> None:
         days = [
@@ -635,7 +665,7 @@ class CashManagementTests(unittest.TestCase):
             out_dir = Path(tmp)
             result = cm.run_cash_management_study(replay_5, replay_q6, plans_q6, out_dir)
 
-            self.assertEqual(result["remediation_version"], "P1-03_causal_v2")
+            self.assertEqual(result["remediation_version"], "P1-03_causal_v3")
             self.assertEqual(result["window"]["sessions"], 242)
             self.assertEqual(result["window"]["repo_1d_total_occupancy_days"], 365)
             self.assertEqual(result["window"]["repo_1d_settled_occupancy_days"], 364)
@@ -643,6 +673,11 @@ class CashManagementTests(unittest.TestCase):
             self.assertEqual(result["window"]["money_etf_total_accrual_days"], 365)
             self.assertTrue(result["input_verification"]["baseline_immutability_verified"])
             self.assertTrue(result["input_verification"]["causal_mmf_zero_shortfalls_verified"])
+            self.assertEqual(result["input_verification"]["causal_mmf_scenarios_checked"], 54)
+            diagnostics = [v for s in result["strategies"].values()
+                           for v in s["money_etf_t0_timing_diagnostic"].values()]
+            self.assertEqual(len(diagnostics), 8)
+            self.assertTrue(all(v["diagnostic_only"] and not v["is_causal"] for v in diagnostics))
 
             # Verify exact Codex P1-03 naive shortfall repro counts across Q001-Q006
             expected_naive_sf = {
@@ -675,7 +710,7 @@ class CashManagementTests(unittest.TestCase):
             self.assertTrue(json_out.exists())
             self.assertTrue(csv_out.exists())
             parsed = json.loads(json_out.read_text(encoding="utf-8"))
-            self.assertEqual(parsed["remediation_version"], "P1-03_causal_v2")
+            self.assertEqual(parsed["remediation_version"], "P1-03_causal_v3")
             with csv_out.open("r", encoding="utf-8", newline="") as f:
                 rows = list(csv.DictReader(f))
             self.assertGreater(len(rows), 100)

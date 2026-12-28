@@ -1760,7 +1760,7 @@ def _evaluate_pf_batches(
         if not (ok1 and ok2 and ok3 and ok4):
             return None, f"批次 {bid} 计数字段类型无效"
 
-        has_count_fields = any(v >= 0 for v in (b_exp, b_set, b_np_exp, b_np_act))
+        has_count_fields = all(v >= 0 for v in (b_exp, b_set, b_np_exp, b_np_act))
         b_exp_val = max(0, b_exp)
         b_set_val = max(0, b_set)
         b_np_exp_val = max(0, b_np_exp)
@@ -1787,7 +1787,7 @@ def _evaluate_pf_batches(
             continue
 
         # 2. Explicit 0/0 empty batch (neither settlements nor plans expected!)
-        if has_count_fields and b_exp_val == 0 and b_np_exp_val == 0:
+        if not has_count_fields or (b_exp_val == 0 and b_np_exp_val == 0):
             incomplete.append(bid)
             continue
 
@@ -1859,6 +1859,7 @@ def evaluate_paper_forward(
     cal: CalendarContext | None = None,
     paper_forward_json: Path | Mapping[str, Any] | None = None,
     paper_forward_db: Path | None = None,
+    expected_batch_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Evaluate `paper_forward` (`paper-forward.json` / `forward_reconciliations`) by trading calendar."""
     ctx = cal or build_calendar_context(now)
@@ -2144,17 +2145,54 @@ def evaluate_paper_forward(
                     if b not in batch_incomplete:
                         batch_incomplete.append(b)
 
-    # Zero-batch / 0-of-0 completeness guard (Fix 1!)
+    # A healthy subset is insufficient. Compare the complete set against each
+    # independent witness and reconcile all four totals, including zero counts.
+    reports = data.get("batch_reports") or {}
+    keys = set(reports)
+    counts = ("expected_count", "settled_count", "next_plan_expected", "next_plan_actual")
+    invalid = any(not isinstance(k, str) or not k.strip() for k in keys)
+    if expected_batch_ids is not None:
+        invalid |= (isinstance(expected_batch_ids, (str, bytes))
+                    or not isinstance(expected_batch_ids, Sequence)
+                    or not all(isinstance(k, str) and k.strip() for k in expected_batch_ids)
+                    or len(expected_batch_ids) != len(keys) or set(expected_batch_ids) != keys)
+    for witness in (data.get("leaderboards", reports),
+                    db_payload.get("batch_reports") if db_payload is not None else reports):
+        if not isinstance(witness, Mapping) or set(witness) != keys:
+            invalid = True
+    if "primary_batch_id" in data:
+        primary = data["primary_batch_id"]
+        invalid |= not isinstance(primary, str) or primary not in keys
+    for item in [data, *reports.values()]:
+        if any(type(item.get(k)) is not int or item[k] < 0 for k in counts):
+            invalid = True
+        elif (item["settled_count"] > item["expected_count"]
+              or item["next_plan_actual"] > item["next_plan_expected"]):
+            invalid = True
+    if not invalid:
+        invalid = any(sum(rep[k] for rep in reports.values()) != data[k] for k in counts)
+    if payload is not None and db_payload is not None and not invalid:
+        invalid = any(rep[k] != db_payload["batch_reports"][bid].get(k)
+                      for bid, rep in reports.items() for k in counts)
+    public_state = data.get("state", raw_state)
+    state_ok = {"complete", "ok", "not_due"}
+    if not isinstance(public_state, str) or (
+        public_state != raw_state and not (public_state in state_ok and raw_state in state_ok)
+    ):
+        invalid = True
+
+    # Zero-batch / 0-of-0 completeness guard
     empty_batches_or_zero_counts = (
-        (batch_eval["present"] and batch_count == 0)
+        batch_count == 0
         or (expected_count == 0 and next_plan_expected == 0)
     )
     is_valid_first_day_waiting = (
-        expected_count == 0
+        raw_state == "not_due"
+        and expected_count == 0
         and settled_count == 0
         and next_plan_expected > 0
         and next_plan_actual == next_plan_expected
-        and (not batch_eval["present"] or batch_count > 0)
+        and batch_eval["all_first_day_waiting"]
         and not batch_blocked
         and not batch_incomplete
         and not batch_waiting
@@ -2176,6 +2214,9 @@ def evaluate_paper_forward(
     elif batch_incomplete:
         status, state, err_code = "red", "incomplete_data", "PF_BATCH_LAGGING"
         summary = f"数据不完整：批次 {','.join(batch_incomplete)} 存在滞后或结算/计划未齐"
+    elif invalid:
+        status, state, err_code = "red", "incomplete_data", "PF_INCOMPLETE_DATA"
+        summary = "批次集合、状态或结算与计划总数不一致"
     elif raw_state == "waiting" or batch_waiting:
         if past_deadline:
             status, state, err_code = "red", "deadline_missed", "PF_DEADLINE_MISSED"
@@ -2186,9 +2227,8 @@ def evaluate_paper_forward(
     else:
         # raw_state in {"complete", "ok", "not_due"}
         if latest_complete_date is not None and latest_complete_date >= expected_due_date:
-            incomplete_counts = (expected_count > 0 and settled_count < expected_count) or (
-                next_plan_expected > 0 and next_plan_actual < next_plan_expected
-            )
+            incomplete_counts = (settled_count != expected_count or next_plan_actual != next_plan_expected
+                                 or (expected_count == 0 and not is_valid_first_day_waiting))
             if incomplete_counts:
                 status, state, err_code = "red", "incomplete_data", "PF_INCOMPLETE_DATA"
                 summary = (
@@ -2274,6 +2314,7 @@ def evaluate_system_health(
     fund_review_status: Path | str | Mapping[str, Any] | None = None,
     paper_forward_json: Path | Mapping[str, Any] | None = None,
     paper_forward_db: Path | None = None,
+    expected_batch_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Evaluate all 4 Guanchao cloud services and return a unified sanitized health report."""
     cal = build_calendar_context(now)
@@ -2334,6 +2375,7 @@ def evaluate_system_health(
                 cal=cal,
                 paper_forward_json=paper_forward_json,
                 paper_forward_db=paper_forward_db,
+                expected_batch_ids=expected_batch_ids,
             ),
         ),
     ]
@@ -2465,6 +2507,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fund-review-db", type=Path, default=None, help="只读 fund-review.sqlite 路径")
     parser.add_argument("--fund-review-status", type=Path, default=None, help="场外复核 last-status 文件路径")
     parser.add_argument("--paper-forward-json", type=Path, default=None, help="paper-forward.json 路径")
+    parser.add_argument("--expected-batch-id", action="append", help="预期批次 ID，每个批次传一次")
     parser.add_argument("--paper-forward-db", type=Path, default=None, help="只读 paper_forward.sqlite 路径")
     parser.add_argument("--format", choices=("json", "markdown", "html"), default="json")
     parser.add_argument("--json-out", type=Path, default=None, help="可选：原子写出统一状态 JSON")
@@ -2497,6 +2540,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         fund_review_status=args.fund_review_status,
         paper_forward_json=args.paper_forward_json,
         paper_forward_db=args.paper_forward_db,
+        expected_batch_ids=args.expected_batch_id,
     )
 
     if args.json_out is not None:

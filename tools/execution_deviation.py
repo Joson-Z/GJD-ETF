@@ -466,7 +466,14 @@ def init_sqlite_ledger(path: Path) -> sqlite3.Connection:
 def append_record(ledger_path: Path, record: ExecutionRecord) -> ExecutionRecord:
     """Append a validated, sanitized ExecutionRecord to SQLite or JSONL ledger."""
     rec = record.normalized()
+
+    def validate_claim() -> None:
+        refs = load_paper_references(ledger_path)
+        if refs or rec.ref_import_key or rec.origin_order_key or rec.fill_seq is not None:
+            match_paper_references(refs, [*load_records(ledger_path), rec])
+
     if _is_jsonl_path(ledger_path):
+        validate_claim()
         ledger_path.parent.mkdir(parents=True, exist_ok=True)
         with ledger_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec.to_dict(), ensure_ascii=False, sort_keys=True) + "\n")
@@ -476,6 +483,8 @@ def append_record(ledger_path: Path, record: ExecutionRecord) -> ExecutionRecord
 
     with closing(init_sqlite_ledger(ledger_path)) as db:
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            validate_claim()
             db.execute(
                 """INSERT INTO execution_records(
                     record_id, trade_day, batch_id, strategy_id, rule_version, code, side,
@@ -1100,73 +1109,33 @@ def match_paper_references(
     using `ref_import_key` -> full identity `(batch_id, rule_version, origin_order_key, fill_seq)`
     -> legacy action/price/shares disambiguation, so orders NEVER collide or merge.
     """
-    ref_by_key = {ref.import_key: ref for ref in references}
     matched: dict[str, ExecutionRecord] = {}
-    used_rec_indices: set[int] = set()
-
-    # Pass 1: exact `ref_import_key` correlation
-    for idx, rec in enumerate(records):
-        if rec.ref_import_key and rec.ref_import_key in ref_by_key and rec.ref_import_key not in matched:
-            matched[rec.ref_import_key] = rec
-            used_rec_indices.add(idx)
-
-    # Pass 2: exact correlation by `(trade_day, batch_id, strategy_id, rule_version, code, side, origin_order_key, fill_seq)`
-    for idx, rec in enumerate(records):
-        if idx in used_rec_indices:
-            continue
-        if not rec.origin_order_key and rec.fill_seq is None:
-            continue
-        for ref in references:
-            if ref.import_key in matched:
-                continue
-            if (
-                ref.trade_day == rec.trade_day
-                and ref.strategy_id == rec.strategy_id
-                and ref.code == rec.code
-                and ref.side == rec.side
-                and (not rec.batch_id or ref.batch_id == rec.batch_id)
-                and (rec.rule_version is None or ref.rule_version == rec.rule_version)
-                and (not rec.origin_order_key or ref.origin_order_key == rec.origin_order_key)
-                and (rec.fill_seq is None or ref.fill_seq == rec.fill_seq)
-            ):
-                matched[ref.import_key] = rec
-                used_rec_indices.add(idx)
-                break
-
-    # Pass 3: legacy 1-to-1 fallback (prefers exact action + price + shares, then exact action, then same key)
-    for idx, rec in enumerate(records):
-        if idx in used_rec_indices:
-            continue
+    if len({ref.import_key for ref in references}) != len(references):
+        raise ValueError("参考单键重复")
+    # Resolve against the original universe, never against a shrinking set.
+    # Otherwise a second claim on A can silently consume B.
+    for rec in records:
+        explicit = bool(rec.ref_import_key or rec.origin_order_key or rec.fill_seq is not None)
         candidates = [
-            ref
-            for ref in references
-            if ref.import_key not in matched
-            and ref.trade_day == rec.trade_day
-            and ref.strategy_id == rec.strategy_id
-            and ref.code == rec.code
-            and ref.side == rec.side
+            ref for ref in references
+            if (not rec.ref_import_key or ref.import_key == rec.ref_import_key)
+            and ref.trade_day == rec.trade_day and ref.strategy_id == rec.strategy_id
+            and ref.code == rec.code and ref.side == rec.side
+            and ref.paper_action == rec.paper_action and ref.paper_shares == rec.paper_shares
+            and math.isclose(ref.paper_price, rec.paper_price, abs_tol=1e-4)
             and (not rec.batch_id or ref.batch_id == rec.batch_id)
             and (rec.rule_version is None or ref.rule_version == rec.rule_version)
+            and (not rec.origin_order_key or ref.origin_order_key == rec.origin_order_key)
+            and (rec.fill_seq is None or ref.fill_seq == rec.fill_seq)
         ]
-        if not candidates:
+        if len(candidates) != 1:
+            if explicit:
+                raise ValueError("显式订单键不存在、存在歧义或与参考单不一致")
             continue
-        chosen = next(
-            (
-                ref
-                for ref in candidates
-                if ref.paper_action == rec.paper_action
-                and math.isclose(ref.paper_price, rec.paper_price, abs_tol=1e-4)
-                and ref.paper_shares == rec.paper_shares
-            ),
-            None,
-        )
-        if chosen is None:
-            chosen = next((ref for ref in candidates if ref.paper_action == rec.paper_action), None)
-        if chosen is None and len(candidates) == 1:
-            chosen = candidates[0]
-        if chosen is not None:
-            matched[chosen.import_key] = rec
-            used_rec_indices.add(idx)
+        key = candidates[0].import_key
+        if key in matched:
+            raise ValueError("同一参考单已被重复补录")
+        matched[key] = rec
 
     unrecorded = [ref for ref in references if ref.import_key not in matched]
     return matched, unrecorded
@@ -1191,19 +1160,8 @@ def lookup_paper_reference(
     raise_on_ambiguous: bool = False,
 ) -> PaperReferenceOrder | None:
     """Look up a previously imported paper reference order using full correlation key."""
-    refs = load_paper_references(
-        ledger_path,
-        strategy_id=strategy_id if not ref_import_key else None,
-        code=code if not ref_import_key else None,
-        from_day=trade_day if not ref_import_key else None,
-        to_day=trade_day if not ref_import_key else None,
-        batch_id=batch_id if not ref_import_key else None,
-    )
-    if not refs:
-        return None
-    if ref_import_key:
-        return next((r for r in refs if r.import_key == ref_import_key), None)
-
+    refs = load_paper_references(ledger_path, strategy_id=strategy_id, code=code,
+                                 from_day=trade_day, to_day=trade_day, batch_id=batch_id)
     candidates = [
         r
         for r in refs
@@ -1216,31 +1174,12 @@ def lookup_paper_reference(
         and (rule_version is None or r.rule_version == rule_version)
         and (not origin_order_key or r.origin_order_key == origin_order_key)
         and (fill_seq is None or r.fill_seq == fill_seq)
+        and (not ref_import_key or r.import_key == ref_import_key)
+        and (paper_price is None or math.isclose(r.paper_price, paper_price, abs_tol=1e-4))
+        and (paper_shares is None or r.paper_shares == paper_shares)
     ]
     if not candidates:
         return None
-    if prefer_unmatched:
-        existing_recs = load_records(
-            ledger_path,
-            strategy_id=strategy_id,
-            code=code,
-            from_day=trade_day,
-            to_day=trade_day,
-            batch_id=batch_id,
-        )
-        matched_map, _ = match_paper_references(candidates, existing_recs)
-        unmatched_candidates = [r for r in candidates if r.import_key not in matched_map]
-        if unmatched_candidates:
-            candidates = unmatched_candidates
-    if len(candidates) > 1 and (paper_price is not None or paper_shares is not None):
-        narrowed = [
-            c
-            for c in candidates
-            if (paper_price is None or math.isclose(c.paper_price, paper_price, abs_tol=1e-4))
-            and (paper_shares is None or c.paper_shares == paper_shares)
-        ]
-        if narrowed:
-            candidates = narrowed
     if len(candidates) > 1 and raise_on_ambiguous:
         desc = ", ".join(
             f"{c.import_key}({c.paper_action}/seq={c.fill_seq}/{c.paper_shares}@{c.paper_price})"
@@ -1249,6 +1188,16 @@ def lookup_paper_reference(
         raise ValueError(
             f"同日存在 {len(candidates)} 条匹配纸面参考单，请用 --ref-key / --fill-seq / --origin-order-key / --paper-action 精确指定: {desc}"
         )
+    if len(candidates) != 1:
+        return None
+    if prefer_unmatched:
+        existing = load_records(ledger_path, strategy_id=strategy_id, code=code,
+                                from_day=trade_day, to_day=trade_day, batch_id=batch_id)
+        used, _ = match_paper_references(refs, existing)
+        if candidates[0].import_key in used:
+            if raise_on_ambiguous:
+                raise ValueError("该参考单已补录")
+            return None
     return candidates[0]
 
 
@@ -1940,7 +1889,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         fill_seq = args.fill_seq
         ref_key = args.ref_key
 
-        need_backfill = paper_action is None or paper_price is None or paper_shares is None
         try:
             ref = lookup_paper_reference(
                 args.ledger,
@@ -1957,11 +1905,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 paper_price=paper_price,
                 paper_shares=paper_shares,
                 prefer_unmatched=True,
-                raise_on_ambiguous=need_backfill,
+                raise_on_ambiguous=True,
             )
         except ValueError as exc:
             parser.error(str(exc))
 
+        if ref is None and (ref_key or origin_order_key or fill_seq is not None):
+            parser.error("显式订单键与参考单不匹配")
         if ref is not None:
             paper_action = paper_action or ref.paper_action
             paper_price = paper_price if paper_price is not None else ref.paper_price
