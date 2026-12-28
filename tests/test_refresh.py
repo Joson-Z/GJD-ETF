@@ -117,9 +117,10 @@ class RecoveryTests(unittest.TestCase):
     def test_old_pending_does_not_block_collect(self):
         for text in (SLOT,'{','{}'):
             (self.root/'pending').write_text(text)
-            with patch.object(worker,'clean_collectors'),patch.object(worker,'refresh') as run,patch.object(worker,'status'):
+            with patch.object(worker,'clean_collectors'),patch.object(worker,'refresh') as run,patch.object(worker,'status'),patch.object(worker,'notify_forward') as notify:
                 worker.execute()
                 run.assert_called_once()
+                notify.assert_called_once()
         self.assertEqual(len(list(self.root.glob('rejected-*'))),3)
 
     def test_next_period_collects_without_replay(self):
@@ -133,6 +134,19 @@ class RecoveryTests(unittest.TestCase):
                 worker.execute()
             self.assertEqual(status.call_args.args[0],'blocked')
             self.assertEqual(self.current,'old')
+
+    def test_notify_only_after_status_and_dispatch_failure_is_nonfatal(self):
+        events = []
+        def dispatch(cmd, **kwargs):
+            self.assertEqual(cmd[-1], 'guanchao-paper-forward-retry.service')
+            self.assertIn('--no-block',cmd)
+            events.append('notify')
+            raise subprocess.CalledProcessError(1,cmd)
+        with patch.object(worker,'clean_collectors'), patch.object(worker,'refresh'), \
+             patch.object(worker,'status',side_effect=lambda state,**kw:events.append(state)), \
+             patch.object(worker.subprocess,'run',side_effect=dispatch):
+            worker.execute()
+        self.assertEqual(events,['ok','notify'])
 
     def test_only_owned_container_is_cleaned(self):
         cid='c'*64
@@ -217,13 +231,17 @@ class LateUnitsTests(unittest.TestCase):
 
     def test_failed_candidate_records_only_explicit_lateness(self):
         with patch.object(worker,'clean_collectors'), patch.object(worker,'status') as status, \
-             patch.object(worker,'commit') as commit:
+             patch.object(worker,'commit') as commit, patch.object(worker,'publish_daily') as export, \
+             patch.object(worker,'notify_forward') as notify:
             for code, exc in [(75,worker.UnitsPending),(1,subprocess.CalledProcessError)]:
                 self.run.return_value = subprocess.CompletedProcess([],code)
                 with self.assertRaises(exc):
                     worker.execute()
                 self.assertEqual(status.call_args.kwargs['error'],exc.__name__)
             commit.assert_not_called()
+            export.assert_called_once()
+            self.assertEqual(export.call_args.args[1:3],(self.root/'current',self.root))
+            notify.assert_not_called()
 
 
 class IntegrityTests(unittest.TestCase):

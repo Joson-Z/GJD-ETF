@@ -6,6 +6,7 @@ CODE="${BASE}/code"
 STATE="${BASE}/state"
 LOGS="${BASE}/logs"
 WORKER_HIST="/home/ubuntu/guanchao-worker/current/data/history.sqlite"
+DAILY_CHANNEL="/home/ubuntu/guanchao-worker/daily-channel"
 SITE_JSON="/var/www/guanchao/paper-forward.json"
 STATE_JSON="${STATE}/paper-forward.json"
 CMD="${1:-daily}"
@@ -17,6 +18,9 @@ run_in_docker() {
   if [[ "${CMD}" == watchdog ]]; then
     # --mount fails on a missing site directory instead of creating an empty one.
     mounts+=(--mount "type=bind,src=${SITE_JSON%/*},dst=/pf/public,readonly")
+  elif [[ "${CMD}" == daily && -d "${DAILY_CHANNEL}" && ! -L "${DAILY_CHANNEL}" ]]; then
+    mounts+=(--mount "type=bind,src=${DAILY_CHANNEL},dst=/pf/daily-channel,readonly"
+             -e PF_DAILY_CHANNEL=/pf/daily-channel/daily.json)
   fi
   docker run --rm \
     --name "guanchao-pf-$$-$RANDOM" \
@@ -101,9 +105,23 @@ PY
 {
   rc=0
   echo "=== [$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')] start cmd=${CMD} ==="
-  # Serialize the whole export -> publish sequence across both systemd services.
+  # Serialize the whole export -> publish sequence across all three services.
   exec 9>"${STATE}/publish.lock" || exit 1
-  flock -w 10 9 || { echo "Another paper forward publisher is still running"; exit 75; }
+  wait_seconds=10
+  if [[ "${CMD}" == after-refresh ]]; then
+    # A release can land while the regular timer is publishing. Re-read the result under the lock.
+    wait_seconds=300
+  fi
+  flock -w "${wait_seconds}" 9 || { echo "Another paper forward publisher is still running"; exit 75; }
+  if [[ "${CMD}" == after-refresh ]]; then
+    if python3 -B "${BASE}/pf_release_retry.py" "${SITE_JSON}"; then
+      CMD=daily
+    else
+      guard_rc=$?
+      if [[ "${guard_rc}" -eq 3 ]]; then exit 0; fi
+      exit "${guard_rc}"
+    fi
+  fi
   before=$(output_version) || exit 1
   if [[ "${CMD}" == "daily" || "${CMD}" == "watchdog" || "${CMD}" == "reconcile" ]]; then
     check_site=()

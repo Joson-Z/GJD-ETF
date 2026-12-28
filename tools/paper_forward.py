@@ -32,6 +32,7 @@ from etf_monitor.calendar import CalendarUnavailable, official_days
 from etf_monitor.core import local_now
 from etf_monitor.quotes import SecurityMeta, classify_security
 from tools.journal import protect
+from tools.paper_daily import complete_daily, read_channel
 from tools import paper_forward_benchmark as benchmark
 from tools.paper_forward_integrity import (
     CLOSE_CUTOFF_HHMM,
@@ -1347,23 +1348,34 @@ def _settle_confirmed_suspended_session(
 def _load_bars_for_codes(
     codes: Sequence[str],
     *,
-    through_day: str | None = None,
+    through_day: str,
+    now: datetime,
+    suspended: Mapping[str, frozenset[str]] | None = None,
     fetch: bool = True,
     history_db: Path | None = None,
 ) -> tuple[dict[str, list[OhlcvBar]], dict[str, dict[str, object]]]:
     out: dict[str, list[OhlcvBar]] = {}
     meta: dict[str, dict[str, object]] = {}
     if fetch:
+        channel = read_channel(through_day, now)
+        failures = []
         with FastMultiSourceFeed() as feed:
             for code in codes:
                 bars, splits = load_readonly_history(
-                    code, db_path=history_db, supplement_feed=feed, through_day=through_day
+                    code, db_path=history_db, through_day=through_day
                 )
+                try:
+                    bars, source = complete_daily(bars, through_day, now, feed, channel, suspended)
+                except RuntimeError as exc:
+                    failures.append(str(exc))
+                    continue
                 out[code] = bars
                 meta[code] = {
-                    "source": "history+qfq_supplement",
+                    "source": source,
                     "split_count": len(splits),
                 }
+        if failures:
+            raise RuntimeError(" / ".join(failures))
     else:
         for code in codes:
             bars, splits = load_readonly_history(code, db_path=history_db, through_day=through_day)
@@ -1420,6 +1432,7 @@ def build_market_snapshot(
     today_str = cur.date().isoformat()
     allow_today_close = (cur.hour, cur.minute) >= CLOSE_CUTOFF_HHMM
     max_visible_day = as_of_day
+    susp_norm = _confirmed_suspensions(ledger_db, max_visible_day, codes, suspended_by_day)
 
     if bars_override is not None:
         raw_map = {code: list(bars_override.get(code, ())) for code in codes}
@@ -1427,17 +1440,15 @@ def build_market_snapshot(
         source_summary = "injected_snapshot"
     else:
         raw_map, src_meta = _load_bars_for_codes(
-            codes, through_day=max_visible_day, fetch=fetch, history_db=history_db
+            codes, through_day=max_visible_day, now=cur, suspended=susp_norm, fetch=fetch, history_db=history_db
         )
-        source_summary = "history+qfq_supplement" if fetch else "history_readonly"
+        source_summary = "+".join(sorted({m["source"] for m in src_meta.values()}))
 
     policy_ctx = (
         policy_ctx_override
         if policy_ctx_override is not None
         else load_ashare_policy_context(history_db)
     )
-    susp_norm = _confirmed_suspensions(ledger_db, max_visible_day, codes, suspended_by_day)
-
     bars_by_code: dict[str, tuple[OhlcvBar, ...]] = {}
     per_code_meta: dict[str, dict[str, object]] = {}
     all_share_days: list[str] = []

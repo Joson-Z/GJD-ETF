@@ -24,6 +24,7 @@
 | 改价格预警 | [实时快照](etf_monitor/quotes.py) → [规则与事件](etf_monitor/alerts.py) → [同源 API](etf_monitor/alerts_api.py) | [预警测试](tests/test_alerts.py)、观察规则授权与去重 |
 | 改手机首页 | [页面模板](tools/app.html)、[数据打包](tools/dashboard.py) | [首页验收](tools/check_dashboard.py)、[预警交互](tools/check_alerts_ui.py) |
 | 补采历史数据 | [日内数据](tools/guanchao_daily.py)、[历史库](tools/history.py)、[云端采集](tools/cloud_collect.py) | [更新测试](tests/test_history_update.py)、[截止日测试](tests/test_cloud_collect.py) |
+| 份额晚到时的前瞻日线与自动补结 | [只导出日线](deploy/daily_channel.py)、[前瞻日线校验与备用源](tools/paper_daily.py)、[发布后补跑服务](deploy/guanchao-paper-forward-retry.service)、[锁内检查](deploy/pf_release_retry.py)、[运行脚本](deploy/run_paper_forward.sh) | [日线导出测试](tests/test_daily_channel.py)、[行情切换与停牌](tests/test_paper_daily.py)、[截止与去重](tests/test_pf_release_retry.py)，只读日线、原滞后份额门槛和两批共用快照 |
 | 做历史研究 | [价份与跨年](tools/observations.py)、[宽基与设备对照](tools/outlook_research.py)、[研究归档](tools/research_archive.py) | 数据可用时间、样本去重、基准与版本 |
 | 查页面发布 | [自动刷新](deploy/refresh.py)、[手动发布](tools/publish_dashboard.py)、[简报快照同步](tools/outlook_sync.py) | [刷新测试](tests/test_refresh.py)、页面和快照的日期与摘要 |
 | 改线上监控 | [云端只读比对](tools/pull_cloud_monitor.py)、[容器编排](compose.yaml)、[预警反代](deploy/nginx-guanchao-alerts.conf) | 先看文末发布约束及 [审批单](ai-plan/观潮-自定义价格预警-部署审批单.md) |

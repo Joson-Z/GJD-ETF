@@ -1,0 +1,14 @@
+[Unit]
+Description=Retry a waiting paper settlement after a verified Guanchao data release
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/guanchao-paper-forward
+ExecStart=/bin/bash /home/ubuntu/guanchao-paper-forward/run_paper_forward.sh after-refresh
+# Allow one existing publisher to finish, then the normal daily runtime.
+TimeoutStartSec=11min
+Restart=no
+SuccessExitStatus=75
+UMask=0077

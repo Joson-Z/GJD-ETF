@@ -13,8 +13,10 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 if __package__:
+    from .daily_channel import publish_daily
     from tools.outlook_sync import INSTALL, payload
 else:
+    from daily_channel import publish_daily
     from outlook_sync import INSTALL, payload
 
 ROOT = Path(__file__).resolve().parent
@@ -271,6 +273,8 @@ def refresh(now):
                         '-v',f'{candidate}:/work','-w','/work',image,
                         '-m','tools.cloud_collect',mode],timeout=1500)
         if result.returncode == 75:
+            # Export raw bars only. Never switch current or release shares from this build.
+            publish_daily(candidate, source, ROOT, datetime.now(TZ))
             raise UnitsPending('ETF shares unavailable')
         result.check_returncode()
         version = validate(candidate)
@@ -293,6 +297,16 @@ def status(state,**details):
     run('sudo','-n','mv','-T',tmp,SITE/'refresh-status.json')
 
 
+def notify_forward():
+    # The paper worker owns its lock and decides whether this release is relevant.
+    # A dispatch failure must never undo the release or mark a healthy page stale.
+    try:
+        subprocess.run(['sudo','-n','systemctl','start','--no-block',
+                        'guanchao-paper-forward-retry.service'], check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print('WARNING forward dispatch failed; regular timer retained',type(exc).__name__,flush=True)
+
+
 def execute():
     now = datetime.now(TZ)
     print('start',now.isoformat(),'period',period(now))
@@ -306,6 +320,7 @@ def execute():
                pending=(ROOT/'pending').exists())
         raise
     status('ok',started=now.isoformat(),day=page_day((SITE/'index.html').read_bytes()))
+    notify_forward()
 
 
 def main(args):
