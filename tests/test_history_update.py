@@ -34,7 +34,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_stale_data(self):
         with sqlite3.connect(":memory:") as db:
-            db.executescript("create table daily(symbol,day);create table units(code,day);")
+            db.executescript("create table daily(symbol,day);create table units(code,day,shares);")
             with self.assertRaisesRegex(RuntimeError, "2026-12-11"):
                 check_latest(db, "2026-12-13")
 

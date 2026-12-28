@@ -5,9 +5,11 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from deploy import refresh as worker
 from etf_monitor.calendar import archive_session, CalendarUnavailable, OFFICIAL
@@ -152,7 +154,96 @@ class RecoveryTests(unittest.TestCase):
                     run.assert_not_called()
 
 
+class LateUnitsTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(TemporaryDirectory()))
+        (self.root/'current').mkdir()
+        (self.root/'collector-image').write_text('sha256:'+'b'*64)
+        stack.enter_context(patch.object(worker,'ROOT',self.root))
+        for name in ['getuid','getgid']:
+            stack.enter_context(patch.object(worker.os,name,create=True,return_value=1000))
+        self.run = stack.enter_context(patch.object(worker.subprocess,'run'))
+        self.start = datetime(2026,12,25,20,55,tzinfo=worker.TZ)
+        self.now = self.start + timedelta(hours=11)
+        self.clock = stack.enter_context(patch.object(worker,'datetime',wraps=datetime))
+        self.clock.now.return_value = self.now
+        self.last = dict(state='blocked',started=self.start.isoformat(),error='UnitsPending',pending=False)
+        worker.record('status.json',self.last)
+
+    def test_retry_until_complete_then_no_repeat(self):
+        self.run.side_effect = [subprocess.CompletedProcess([],code) for code in (75,0)]
+        with patch.object(worker,'execute') as execute:
+            worker.retry_units(self.now)
+            execute.assert_not_called()
+            cmd = self.run.call_args.args[0]
+            self.assertEqual(cmd[-2:],['probe','2026-12-25'])
+            self.assertIn('--read-only',cmd)
+            self.assertIn(f"{self.root/'current'}:/work:ro",cmd)
+            worker.retry_units(self.now)
+            execute.assert_called_once()
+            worker.record('status.json',dict(state='ok'))
+            worker.retry_units(self.now)
+            self.assertEqual(self.run.call_count,2)
+
+    def test_pending_unrelated_expired_or_busy_skips(self):
+        worker.retry_units(self.start-timedelta(minutes=1))
+        worker.retry_units(self.start+timedelta(hours=15))
+        worker.retry_units(self.start+timedelta(days=1))
+        for change in [dict(error='ValueError'), dict(pending=True), dict(state='ok')]:
+            worker.record('status.json',{**self.last,**change})
+            worker.retry_units(self.now)
+        worker.record('status.json',self.last)
+        (self.root/'pending').touch()
+        worker.retry_units(self.now)
+        (self.root/'pending').unlink()
+        lock = Mock()
+        lock.LOCK_NB, lock.LOCK_EX = 4,2
+        lock.flock.side_effect = BlockingIOError()
+        with patch.dict(sys.modules,{'fcntl':lock}):
+            worker.main(['--retry-units'])
+            with self.assertRaises(BlockingIOError):
+                worker.main([])
+        self.run.assert_not_called()
+
+    def test_probe_error_never_publishes(self):
+        self.run.return_value = subprocess.CompletedProcess([],1)
+        with patch.object(worker,'execute') as execute:
+            with self.assertRaises(subprocess.CalledProcessError):
+                worker.retry_units(self.now)
+            execute.assert_not_called()
+        self.assertEqual(json.loads((self.root/'status.json').read_text()),self.last)
+
+    def test_failed_candidate_records_only_explicit_lateness(self):
+        with patch.object(worker,'clean_collectors'), patch.object(worker,'status') as status, \
+             patch.object(worker,'commit') as commit:
+            for code, exc in [(75,worker.UnitsPending),(1,subprocess.CalledProcessError)]:
+                self.run.return_value = subprocess.CompletedProcess([],code)
+                with self.assertRaises(exc):
+                    worker.execute()
+                self.assertEqual(status.call_args.kwargs['error'],exc.__name__)
+            commit.assert_not_called()
+
+
 class IntegrityTests(unittest.TestCase):
+    def test_pending_units_are_distinct_from_missing_indices(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript('create table daily(symbol,day);create table units(code,day,shares);')
+        with self.assertRaises(RuntimeError) as error:
+            history.check_latest(db,DAY)
+        self.assertNotIsInstance(error.exception,history.UnitsPending)
+        db.executemany('insert into daily values(?,?)',[(s,DAY) for s in history.SYMBOLS.values()])
+        for shares in [None,0,-1,'bad',1.5]:
+            db.execute('delete from units')
+            db.executemany('insert into units values(?,?,?)',[
+                (c,DAY,shares if c=='510300' else 100) for c in history.codes])
+            with self.assertRaisesRegex(history.UnitsPending,'510300'):
+                history.check_latest(db,DAY)
+        db.execute("update units set shares=42 where code='510300'")
+        self.assertEqual(history.check_latest(db,DAY),DAY)
+
     def test_stale_details_even_if_matching_disk(self):
         with TemporaryDirectory() as folder:
             root=Path(folder)
@@ -223,9 +314,11 @@ class IntegrityTests(unittest.TestCase):
     def test_single_day_repair_keeps_other_rows(self):
         db=sqlite3.connect(':memory:')
         self.addCleanup(db.close)
-        db.executescript("create table daily(symbol,day,close);create table units(code,day,shares);")
+        db.executescript("create table daily(symbol,day,close);create table units(code,day,shares,primary key(code,day));")
         db.executemany('insert into daily values(?,?,1)',[('sz159919',DAY),('sz159922',DAY)])
         db.execute('insert into units values(?,?,8)',('159922',DAY))
+        db.execute('insert into units values(?,?,0)',('159919',DAY))
+        self.assertEqual(history.positive_units(db,DAY),{'159922'})
         with patch.object(history,'codes',{'159919','159922'}),patch.object(history,'SYMBOLS',{}),patch.object(history,'safe',return_value=[
             ('159919',DAY,5),('159922',DAY,99),('159919','2026-12-21',10)]) as fetch:
             history.repair_session(db,DAY)

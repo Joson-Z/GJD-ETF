@@ -1,0 +1,12 @@
+[Unit]
+Description=Check late ETF shares and retry a blocked Guanchao release
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/guanchao-worker
+ExecStart=/usr/bin/python3 -B -u refresh.py --retry-units
+TimeoutStartSec=30min
+UMask=0077

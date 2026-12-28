@@ -24,13 +24,36 @@ def retry(fetch):
     return attempt
 
 
-def collect(mode, now=None):
+def target_day(mode, now):
     if mode not in ('previous', 'update'):
         raise ValueError(mode)
+    cutoff = now.date() - timedelta(days=int(mode == 'previous' or now.hour < 16))
+    return str(archive_session(cutoff, warn=True))
+
+
+def probe(cutoff, now=None):
+    """Read both exchanges without touching the archive or building a page."""
     now = now or local_now()
+    if cutoff != str(now.date() - timedelta(days=int(now.hour < 16))):
+        raise ValueError('expired units probe')
+    day = target_day('update', now)
+    found = {}
+    for prefix, fetch, arg in [('5', history.sh, day), ('1', history.sz, (day, day))]:
+        for code, session, value in retry(fetch)(arg):
+            if code not in history.codes or not code.startswith(prefix) or session != day:
+                continue
+            if type(value) is not int or value <= 0 or found.get(code, value) != value:
+                raise history.UnitsPending(f'{day} invalid or conflicting shares {code}')
+            found[code] = value
+    missing = history.codes - found.keys()
+    print('probe', day, 'units', len(found), '/', len(history.codes), flush=True)
+    if missing:
+        raise history.UnitsPending(f'{day} missing shares {sorted(missing)}')
+
+
+def collect(mode, now=None):
+    target = target_day(mode, now or local_now())
     previous = mode == 'previous'
-    cutoff = now.date() - timedelta(days=int(previous or now.hour < 16))
-    target = str(archive_session(cutoff, warn=True))
     print('mode',mode,'target',target,flush=True)
     with patch.object(guanchao_daily, 'fetch', retry(guanchao_daily.fetch)):
         guanchao_daily.refresh(end_day=target)
@@ -39,5 +62,19 @@ def collect(mode, now=None):
         history.update(previous=previous, end_day=target)
 
 
+def main(args):
+    try:
+        if len(args) == 2 and args[0] == 'probe':
+            probe(args[1])
+        elif len(args) == 1:
+            collect(args[0])
+        else:
+            raise ValueError('invalid collector arguments')
+    except history.UnitsPending as exc:
+        print('UnitsPending', exc, flush=True)
+        return 75
+    return 0
+
+
 if __name__ == '__main__':
-    collect(sys.argv[1])
+    sys.exit(main(sys.argv[1:]))

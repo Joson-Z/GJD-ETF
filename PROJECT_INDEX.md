@@ -95,7 +95,7 @@
 ## 云端与安全红线
 
 1. 改云端 monitor 前先运行 `python -m tools.pull_cloud_monitor`，需本机部署配置和 SSH 凭据。核对快照差异，禁止整目录覆盖。
-2. [定时器](deploy/guanchao-refresh.timer) 在北京时间 08:30 补采、20:30 更新。[worker](deploy/guanchao-refresh.service) 从 `current` 构建，须同步 `current/tools/app.html`，仅改线上静态页会被后续构建覆盖。
+2. [定时器](deploy/guanchao-refresh.timer) 在北京时间 08:30 补采、20:30 更新。[份额补采定时器](deploy/guanchao-units-retry.timer) 仅在份额缺失阻断更新后通过[补采服务](deploy/guanchao-units-retry.service) 检查沪深份额。[worker](deploy/guanchao-refresh.service) 从 `current` 构建，须同步 `current/tools/app.html`，仅改线上静态页会被后续构建覆盖。
 3. 云端 `current/data` 是更新主库，本地研究前取一致性备份，不用本地旧库覆盖。中断恢复按 [云端手册](ai-plan/观潮云端更新方案.md) 核对页面和快照。
 4. [2026-12-22 上线实测](ai-plan/观潮-自定义价格预警-仅记录上线验收记录.md) 中腾讯实时行情返回 HTTP OK、新浪返回 403，云端监控代码与本地有差异。变更前重新核对。
 5. [Nginx 预警路由](deploy/nginx-guanchao-alerts.conf) 为 `/guanchao/api/alerts`，设 `no-referrer`。由反代注入内部令牌，后端校验 `ALERT_PROXY_TOKEN`，勿将令牌发给浏览器。

@@ -1,5 +1,5 @@
 """Cloud worker. Keep monitor access outside the network-facing collector."""
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import json
 import os
@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -209,23 +210,69 @@ def clean_collectors():
             run('docker','rm',cid)
 
 
-def refresh(now):
-    mode = 'previous' if now.hour<16 else 'update'
-    source = (ROOT/'current').resolve(strict=True)
+class UnitsPending(RuntimeError):
+    """Collector exit 75 is reserved for late exchange shares."""
+
+
+def collector_image():
     image = (ROOT/'collector-image').read_text().strip()
     if not re.fullmatch('sha256:[0-9a-f]{64}',image):
         raise ValueError('invalid collector image')
+    return image
+
+
+def cutoff(now):
+    return str(now.date() - timedelta(days=int(now.hour < 16)))
+
+
+def retry_units(now):
+    path = ROOT/'status.json'
+    if not path.exists() or (ROOT/'pending').exists():
+        return
+    last = json.loads(path.read_text())
+    if last.get('state') != 'blocked' or last.get('error') != 'UnitsPending' or last.get('pending'):
+        return
+    started = datetime.fromisoformat(last['started']).astimezone(TZ)
+    if not timedelta(0) <= now-started <= timedelta(hours=14) or cutoff(started) != cutoff(now):
+        return
+    source = (ROOT/'current').resolve(strict=True)
+    name = 'guanchao-units-'+uuid4().hex
+    try:
+        result = subprocess.run([
+            'docker','run','--rm','--pull=never','--name',name,'--label',LABEL,
+            '--read-only','--tmpfs','/tmp:size=64m','--memory=400m','--cpus=0.5',
+            '--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL',
+            '--security-opt','no-new-privileges','--entrypoint','python',
+            '-v',f'{source}:/work:ro','-w','/work',collector_image(),
+            '-B','-m','tools.cloud_collect','probe',cutoff(now)],timeout=160)
+    except subprocess.TimeoutExpired:
+        subprocess.run(['docker','stop','--time','5',name],timeout=15,check=False)
+        raise
+    if result.returncode == 75:
+        return
+    result.check_returncode()
+    if cutoff(datetime.now(TZ)) == cutoff(now):
+        execute()
+
+
+def refresh(now):
+    mode = 'previous' if now.hour<16 else 'update'
+    source = (ROOT/'current').resolve(strict=True)
+    image = collector_image()
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         candidate = Path(temp)/'build'
         # Never carry forward a generated page when its builder failed to run.
         skip = {'guanchao-'+key+'.html' for key in DYNAMIC | {'app'}}
         shutil.copytree(source,candidate,ignore=lambda path,names: skip if Path(path)==source/'dist' else set())
-        subprocess.run(['docker','run','--rm','--name','guanchao-collect-'+uuid4().hex,
+        result = subprocess.run(['docker','run','--rm','--name','guanchao-collect-'+uuid4().hex,
                         '--label',LABEL,'--memory=800m','--cpus=1',
                         '--user',f'{os.getuid()}:{os.getgid()}','--cap-drop','ALL',
                         '--security-opt','no-new-privileges','--entrypoint','python',
                         '-v',f'{candidate}:/work','-w','/work',image,
-                        '-m','tools.cloud_collect',mode],check=True,timeout=1500)
+                        '-m','tools.cloud_collect',mode],timeout=1500)
+        if result.returncode == 75:
+            raise UnitsPending('ETF shares unavailable')
+        result.check_returncode()
         version = validate(candidate)
         target = ROOT/('build-'+now.strftime('%Y%m%d-%H%M%S'))
         candidate.rename(target)
@@ -261,8 +308,23 @@ def execute():
     status('ok',started=now.isoformat(),day=page_day((SITE/'index.html').read_bytes()))
 
 
-if __name__ == '__main__':
+def main(args):
     import fcntl
+    if args not in ([], ['--retry-units']):
+        raise ValueError('invalid worker arguments')
     with (ROOT/'lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
-        execute()
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if args:
+                print('skip units probe: busy')
+                return
+            raise
+        if args:
+            retry_units(datetime.now(TZ))
+        else:
+            execute()
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

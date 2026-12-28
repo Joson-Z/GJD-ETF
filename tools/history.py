@@ -169,18 +169,29 @@ def crosscheck(db):
             print(symbol,year,str(e)[:100])
 
 
+class UnitsPending(RuntimeError):
+    """Target session still lacks ETF shares. Never publish this candidate."""
+
+
+def positive_units(db, day):
+    return {r[0] for r in db.execute(
+        "select code from units where day=? and typeof(shares)='integer' and shares>0", (day,))}
+
+
 def check_latest(db, end):
     """Avoid reporting success when all daily requests returned stale data."""
     from etf_monitor.calendar import archive_session
     latest = str(archive_session(date.fromisoformat(end)))
     quotes = {r[0] for r in db.execute("select symbol from daily where day=?", (latest,))}
-    shares = {r[0] for r in db.execute("select code from units where day=?", (latest,))}
+    shares = positive_units(db, latest)
     missing = set(SYMBOLS.values()) - quotes
     funds = tomllib.loads((ROOT/'monitor.toml').read_text('utf8'))['groups']
     required = {code for name in SYMBOLS for code in funds[name]}
     missing_units = required - shares
-    if missing or missing_units:
+    if missing:
         raise RuntimeError(f"{latest} 指数缺失 {sorted(missing)}，宽基份额缺失 {sorted(missing_units)}")
+    if missing_units:
+        raise UnitsPending(f"{latest} 指数缺失 []，宽基份额缺失 {sorted(missing_units)}")
     return latest
 
 
@@ -192,15 +203,18 @@ def repair_session(db, day):
         rows = [row for row in safe((daily,symbol)) if row[:2] == (symbol,day)]
         with db:
             db.executemany('INSERT OR REPLACE INTO daily VALUES(?,?,?,?,?,?,?)',rows)
-    absent = codes - {c for c, in db.execute('select code from units where day=?',(day,))}
+    absent = codes - positive_units(db, day)
     if missing or absent:
         print('单日补采',day,'行情',sorted(missing),'份额',sorted(absent),flush=True)
     for market, job in [('5',(sh,day)), ('1',(sz,(day,day)))]:
         wanted = {c for c in absent if c.startswith(market)}
         if wanted:
-            rows = [row for row in safe(job) if row[0] in wanted and row[1] == day]
+            rows = [row for row in safe(job) if row[0] in wanted and row[1] == day
+                    and type(row[2]) is int and row[2] > 0]
             with db:
-                db.executemany('INSERT OR IGNORE INTO units VALUES(?,?,?)',rows)
+                db.executemany("""INSERT INTO units VALUES(?,?,?)
+                    ON CONFLICT(code,day) DO UPDATE SET shares=excluded.shares
+                    WHERE typeof(units.shares)!='integer' OR units.shares<=0""",rows)
 
 
 def update(previous=False, end_day=None):
@@ -223,11 +237,16 @@ def update(previous=False, end_day=None):
     if end_day:
         repair_session(db,end_day)
     missing=db.execute("""select count(*) from daily d where day>=? and symbol not like 'sh0%'
-        and not exists(select 1 from units u where u.day=d.day and u.code=substr(d.symbol,3))""",(START,)).fetchone()[0]
+        and not exists(select 1 from units u where u.day=d.day and u.code=substr(d.symbol,3)
+        and typeof(u.shares)='integer' and u.shares>0)""",(START,)).fetchone()[0]
     print('through',db.execute("select max(day) from daily where symbol='sh000300'").fetchone()[0], 'missing shares',missing)
     from tools.unit_nav import refresh
     refresh()
-    day=check_latest(db, END)
+    try:
+        day=check_latest(db, END)
+    except Exception:
+        db.close()
+        raise
     expected={('sh' if c.startswith('5') else 'sz')+c for c in codes}
     absent=expected-{r[0] for r in db.execute("select symbol from daily where day=? and close>0",(day,))}
     from tools.unit_nav import SAMPLES
@@ -236,7 +255,10 @@ def update(previous=False, end_day=None):
     print('coverage',day,'daily',len(expected)+len(SYMBOLS)-len(absent),
           'units',db.execute('select count(*) from units where day=?',(day,)).fetchone()[0],
           'nav',len(SAMPLES)-len(missing_nav),flush=True)
+    missing_today = codes - positive_units(db, day)
     db.close()
+    if missing_today and not absent:
+        raise UnitsPending(f"{day} ETF份额待补 {sorted(missing_today)}")
     if absent or missing or missing_nav:
         raise RuntimeError(f"{day} 日线缺失 {sorted(absent)}，份额缺失 {missing} 条，净值未到 {sorted(missing_nav)}，保留原页面")
     import tools.history_report
