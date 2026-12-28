@@ -11,11 +11,12 @@ Designed for pre-live / tiny live-trial execution quality auditing (P0-03 harden
 - Explicitly distinguishes 4 deviation states in reporting: `unrecorded` (未补录), `missed` (明确漏单),
   `skipped_by_user` (主动放弃), and `partial` (部分成交), with query filters applied consistently
   to BOTH matched records AND unrecorded reference orders.
-- CLI subcommands: `record`, `import-paper`, `report`.
+- CLI subcommands: `record`, `import-paper`, `import-actuals`, `report`.
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -187,26 +188,71 @@ def _validate_code(raw: str) -> str:
     return text
 
 
+_STRICT_INT_RE = re.compile(r"^[+-]?\d+$")
+_MAX_SQLITE_INT = (1 << 63) - 1
+_MIN_SQLITE_INT = -(1 << 63)
+
+
 def _validate_positive_float(val: Any, field: str) -> float:
-    num = float(val)
+    if isinstance(val, bool) or val is None:
+        raise ValueError(f"{field} 必须为正数: {val}")
+    if isinstance(val, str) and not val.strip():
+        raise ValueError(f"{field} 必须为正数: {val}")
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} 必须为正数: {val}") from exc
     if not math.isfinite(num) or num <= 0:
         raise ValueError(f"{field} 必须为正数: {val}")
     return num
 
 
 def _validate_non_negative_float(val: Any, field: str) -> float:
-    num = float(val)
+    if isinstance(val, bool) or val is None:
+        raise ValueError(f"{field} 不能为负或非有限值: {val}")
+    if isinstance(val, str) and not val.strip():
+        raise ValueError(f"{field} 不能为负或非有限值: {val}")
+    try:
+        num = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} 不能为负或非有限值: {val}") from exc
     if not math.isfinite(num) or num < 0:
         raise ValueError(f"{field} 不能为负或非有限值: {val}")
     return num
 
 
-def _optional_int(val: Any) -> int | None:
-    if val in (None, ""):
+def _parse_strict_int(
+    val: Any,
+    field: str = "整数",
+    *,
+    min_value: int | None = None,
+    max_value: int = _MAX_SQLITE_INT,
+) -> int:
+    """Strictly parse an integer without silently truncating floats or accepting bools/sci-notation."""
+    if isinstance(val, bool) or val is None:
+        raise ValueError(f"{field} 必须为严格整数: {val}")
+    if isinstance(val, int):
+        num = val
+    elif isinstance(val, str):
+        text = val.strip()
+        if not text or not _STRICT_INT_RE.fullmatch(text):
+            raise ValueError(f"{field} 必须为严格整数: {val}")
+        num = int(text)
+    else:
+        raise ValueError(f"{field} 必须为严格整数: {val}")
+    if num < _MIN_SQLITE_INT or num > max_value:
+        raise ValueError(f"{field} 超出允许范围: {val}")
+    if min_value is not None and num < min_value:
+        raise ValueError(f"{field} 不能小于 {min_value}: {val}")
+    return num
+
+
+def _optional_int(val: Any, field: str = "整数", *, min_value: int | None = None) -> int | None:
+    if val is None:
         return None
-    if isinstance(val, bool):
-        raise ValueError(f"无效整数值: {val}")
-    return int(val)
+    if isinstance(val, str) and not val.strip():
+        return None
+    return _parse_strict_int(val, field, min_value=min_value)
 
 
 @dataclass(frozen=True)
@@ -249,15 +295,15 @@ class PaperReferenceOrder:
             trade_day=str(raw["trade_day"]),
             batch_id=str(raw.get("batch_id") or ""),
             strategy_id=str(raw["strategy_id"]),
-            rule_version=_optional_int(raw.get("rule_version")),
+            rule_version=_optional_int(raw.get("rule_version"), "rule_version", min_value=0),
             code=str(raw["code"]),
             side=str(raw["side"]),
             paper_action=str(raw["paper_action"]),
             origin_order_key=str(raw.get("origin_order_key") or ""),
-            fill_seq=int(raw.get("fill_seq") or 0),
-            paper_price=float(raw["paper_price"]),
-            paper_shares=int(raw["paper_shares"]),
-            paper_fee=None if raw.get("paper_fee") in (None, "") else float(raw["paper_fee"]),
+            fill_seq=0 if raw.get("fill_seq") in (None, "") else _parse_strict_int(raw["fill_seq"], "fill_seq", min_value=0),
+            paper_price=_validate_positive_float(raw["paper_price"], "paper_price"),
+            paper_shares=_parse_strict_int(raw["paper_shares"], "paper_shares", min_value=1),
+            paper_fee=None if raw.get("paper_fee") in (None, "") else _validate_non_negative_float(raw["paper_fee"], "paper_fee"),
             source_kind=str(raw.get("source_kind") or ""),
             imported_at=str(raw.get("imported_at") or ""),
         )
@@ -299,23 +345,19 @@ class ExecutionRecord:
         if not action:
             raise ValueError("paper_action 不能为空")
         p_price = _validate_positive_float(self.paper_price, "paper_price")
-        p_shares = int(self.paper_shares)
-        if p_shares <= 0:
-            raise ValueError(f"paper_shares 必须为正整数: {self.paper_shares}")
+        p_shares = _parse_strict_int(self.paper_shares, "paper_shares", min_value=1)
         status = str(self.actual_status or "").strip().lower()
         if status not in VALID_ACTUAL_STATUSES:
             raise ValueError(f"actual_status 无效: {self.actual_status}")
-        a_shares = int(self.actual_shares)
+        a_shares = _parse_strict_int(self.actual_shares, "actual_shares", min_value=0)
         a_fee = _validate_non_negative_float(self.actual_fee, "actual_fee")
         p_fee = (
             _validate_non_negative_float(self.paper_fee, "paper_fee")
             if self.paper_fee is not None
             else None
         )
-        rv = _optional_int(self.rule_version)
-        fseq = _optional_int(self.fill_seq)
-        if fseq is not None and fseq < 0:
-            raise ValueError(f"fill_seq 不能为负: {fseq}")
+        rv = _optional_int(self.rule_version, "rule_version", min_value=0)
+        fseq = _optional_int(self.fill_seq, "fill_seq", min_value=0)
 
         if status in EXECUTED_STATUSES:
             if self.actual_price is None:
@@ -330,7 +372,7 @@ class ExecutionRecord:
         else:
             if a_shares != 0:
                 raise ValueError(f"状态 {status} 的 actual_shares 必须为 0")
-            if self.actual_price not in (None, 0, 0.0, ""):
+            if isinstance(self.actual_price, bool) or self.actual_price not in (None, 0, 0.0, ""):
                 raise ValueError(f"状态 {status} 不应填写成交价 actual_price")
             if a_fee != 0.0:
                 raise ValueError(f"状态 {status} 的 actual_fee 必须为 0")
@@ -378,25 +420,26 @@ class ExecutionRecord:
     def from_dict(cls, raw: Mapping[str, Any]) -> "ExecutionRecord":
         ap = raw.get("actual_price")
         pf = raw.get("paper_fee")
+        af = raw.get("actual_fee", 0.0)
         return cls(
             trade_day=str(raw["trade_day"]),
             batch_id=str(raw.get("batch_id") or ""),
             strategy_id=str(raw["strategy_id"]),
-            rule_version=_optional_int(raw.get("rule_version")),
+            rule_version=_optional_int(raw.get("rule_version"), "rule_version", min_value=0),
             code=str(raw["code"]),
             side=str(raw["side"]),
             paper_action=str(raw["paper_action"]),
             origin_order_key=str(raw.get("origin_order_key") or ""),
-            fill_seq=_optional_int(raw.get("fill_seq")),
+            fill_seq=_optional_int(raw.get("fill_seq"), "fill_seq", min_value=0),
             ref_import_key=str(raw.get("ref_import_key") or ""),
-            paper_price=float(raw["paper_price"]),
-            paper_shares=int(raw["paper_shares"]),
+            paper_price=_validate_positive_float(raw["paper_price"], "paper_price"),
+            paper_shares=_parse_strict_int(raw["paper_shares"], "paper_shares", min_value=1),
             actual_status=str(raw["actual_status"]),
-            actual_price=None if ap in (None, "") else float(ap),
-            actual_shares=int(raw.get("actual_shares", 0)),
-            actual_fee=float(raw.get("actual_fee", 0.0)),
+            actual_price=None if ap in (None, "") else (ap if isinstance(ap, bool) or ap in (0, 0.0) else _validate_positive_float(ap, "actual_price")),
+            actual_shares=_parse_strict_int(raw.get("actual_shares", 0), "actual_shares", min_value=0),
+            actual_fee=0.0 if af in (None, "") else _validate_non_negative_float(af, "actual_fee"),
             note=str(raw.get("note", "")),
-            paper_fee=None if pf in (None, "") else float(pf),
+            paper_fee=None if pf in (None, "") else _validate_non_negative_float(pf, "paper_fee"),
             record_id=str(raw.get("record_id", "")),
             created_at=str(raw.get("created_at", "")),
         ).normalized()
@@ -750,8 +793,10 @@ def parse_paper_orders_from_source(
                         side = str(fill.get("side", "")).lower()
                         if side not in VALID_SIDES:
                             continue
-                        shares = int(fill.get("shares") or 0)
-                        price = float(fill.get("price") or 0.0)
+                        shares_raw = fill.get("shares")
+                        shares = 0 if shares_raw in (None, "") else _parse_strict_int(shares_raw, "shares", min_value=0)
+                        price_raw = fill.get("price")
+                        price = 0.0 if price_raw in (None, "") else _validate_non_negative_float(price_raw, "price")
                         if shares <= 0 or price <= 0:
                             continue
                         action = str(
@@ -820,9 +865,10 @@ def parse_paper_orders_from_source(
                         if price <= 0:
                             continue
                         if od.get("shares") is not None:
-                            shares = int(od["shares"])
+                            shares = _parse_strict_int(od["shares"], "shares", min_value=0)
                         elif od.get("budget_yuan") is not None:
-                            shares = int(float(od["budget_yuan"]) // (price * 100.0)) * 100
+                            budget = _validate_non_negative_float(od["budget_yuan"], "budget_yuan")
+                            shares = int(budget // (price * 100.0)) * 100
                         else:
                             shares = 0
                         if shares <= 0:
@@ -968,8 +1014,14 @@ def _append_json_order_item(
             return
     if not action:
         action = _infer_action_from_note(side, str(item.get("note") or item.get("reason") or ""), order_kind)
-    price = float(item.get("paper_price") or item.get("price") or item.get("fill_price") or 0.0)
-    shares = int(item.get("paper_shares") or item.get("shares") or item.get("qty") or 0)
+    price_raw = item.get("paper_price") if item.get("paper_price") is not None else (
+        item.get("price") if item.get("price") is not None else item.get("fill_price")
+    )
+    price = 0.0 if price_raw in (None, "") else _validate_non_negative_float(price_raw, "paper_price")
+    shares_raw = item.get("paper_shares") if item.get("paper_shares") is not None else (
+        item.get("shares") if item.get("shares") is not None else item.get("qty")
+    )
+    shares = 0 if shares_raw in (None, "") else _parse_strict_int(shares_raw, "paper_shares", min_value=0)
     if price <= 0 or shares <= 0:
         return
     fee_raw = item.get("paper_fee") if item.get("paper_fee") is not None else item.get("fee")
@@ -1018,7 +1070,7 @@ def _append_json_order_item(
             fill_seq=fseq,
             paper_price=round(price, 6),
             paper_shares=shares,
-            paper_fee=round(float(fee_raw), 4) if fee_raw is not None else None,
+            paper_fee=round(_validate_non_negative_float(fee_raw, "paper_fee"), 4) if fee_raw not in (None, "") else None,
             source_kind=source_kind,
             imported_at=imported_at,
         )
@@ -1096,6 +1148,285 @@ def import_paper_orders(
                 )
                 inserted += cur.rowcount
     return {"parsed": len(orders), "inserted": inserted, "skipped_duplicate": len(orders) - inserted}
+
+
+def _record_identity_signature(rec: ExecutionRecord) -> tuple[Any, ...]:
+    return (
+        rec.trade_day,
+        rec.batch_id,
+        rec.strategy_id,
+        rec.rule_version,
+        rec.code,
+        rec.side,
+        rec.paper_action,
+        rec.origin_order_key,
+        rec.fill_seq,
+        rec.ref_import_key,
+        round(rec.paper_price, 6),
+        rec.paper_shares,
+        rec.actual_status,
+        round(rec.actual_price, 6) if rec.actual_price is not None else None,
+        rec.actual_shares,
+        round(rec.actual_fee, 6),
+    )
+
+
+def _blank_to_none(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        s = val.strip()
+        return s if s else None
+    return val
+
+
+def _load_raw_actual_rows(source: Path) -> list[dict[str, Any]]:
+    if not source.is_file():
+        raise FileNotFoundError(f"找不到批量导入文件: {source.name}")
+    suffix = source.suffix.lower()
+    if suffix == ".csv":
+        with source.open("r", encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            if not reader.fieldnames:
+                raise ValueError("CSV 缺少表头")
+            return [{str(k).strip(): v for k, v in row.items() if k is not None} for row in reader]
+    if suffix == ".json":
+        payload = json.loads(source.read_text(encoding="utf-8-sig"))
+        if isinstance(payload, list):
+            rows = payload
+        elif isinstance(payload, Mapping):
+            rows = None
+            for key in ("records", "actuals", "fills", "rows"):
+                if isinstance(payload.get(key), list):
+                    rows = payload[key]
+                    break
+            if rows is None:
+                raise ValueError("JSON 需为数组或包含 records/actuals/fills/rows 数组")
+        else:
+            raise ValueError("JSON 顶层结构不支持")
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(rows, 1):
+            if not isinstance(item, Mapping):
+                raise ValueError(f"第 {idx} 行不是对象")
+            out.append({str(k).strip(): v for k, v in item.items()})
+        return out
+    if suffix == ".jsonl":
+        out: list[dict[str, Any]] = []
+        for idx, line in enumerate(source.read_text(encoding="utf-8-sig").splitlines(), 1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            item = json.loads(stripped)
+            if not isinstance(item, Mapping):
+                raise ValueError(f"第 {idx} 行不是对象")
+            out.append({str(k).strip(): v for k, v in item.items()})
+        return out
+    raise ValueError(f"不支持的文件格式: {suffix or '无扩展名'}（仅支持 .csv / .json / .jsonl）")
+
+
+def import_actual_records(
+    ledger_path: Path,
+    source: Path,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Validate and atomically batch-import manual execution records from CSV or JSON.
+
+    Reuses exact 1-to-1 reference lookup, strict validation, and duplicate/conflict checks.
+    Fails closed (writes 0 rows) if any row has validation, ambiguity, or conflict errors.
+    """
+    raw_rows = _load_raw_actual_rows(source)
+    existing_records = load_records(ledger_path)
+    existing_refs = load_paper_references(ledger_path)
+    existing_sigs = {_record_identity_signature(r) for r in existing_records}
+    existing_by_ref = {r.ref_import_key: r for r in existing_records if r.ref_import_key}
+
+    to_insert: list[ExecutionRecord] = []
+    batch_sigs: set[tuple[Any, ...]] = set()
+    batch_refs: set[str] = set()
+    skipped_duplicate = 0
+    errors: list[dict[str, Any]] = []
+
+    for row_num, row in enumerate(raw_rows, 1):
+        try:
+            trade_day = str(_blank_to_none(row.get("trade_day")) or "").strip()
+            strategy_id = str(_blank_to_none(row.get("strategy_id")) or "").strip()
+            code = str(_blank_to_none(row.get("code")) or "").strip()
+            side = str(_blank_to_none(row.get("side")) or "").strip().lower()
+            actual_status = str(_blank_to_none(row.get("actual_status")) or "").strip().lower()
+            if not (trade_day and strategy_id and code and side and actual_status):
+                raise ValueError("缺少必填字段（trade_day/strategy_id/code/side/actual_status）")
+
+            batch_id = str(_blank_to_none(row.get("batch_id")) or "").strip()
+            rv_raw = _blank_to_none(row.get("rule_version"))
+            rule_version = _parse_strict_int(rv_raw, "rule_version", min_value=0) if rv_raw is not None else None
+            origin_order_key = str(_blank_to_none(row.get("origin_order_key")) or "").strip()
+            fseq_raw = _blank_to_none(row.get("fill_seq"))
+            fill_seq = _parse_strict_int(fseq_raw, "fill_seq", min_value=0) if fseq_raw is not None else None
+            ref_key = str(
+                _blank_to_none(row.get("ref_import_key"))
+                or _blank_to_none(row.get("ref_key"))
+                or ""
+            ).strip()
+
+            paper_action = _blank_to_none(row.get("paper_action"))
+            if paper_action is not None:
+                paper_action = str(paper_action).strip()
+            pp_raw = _blank_to_none(row.get("paper_price"))
+            paper_price = _validate_positive_float(pp_raw, "paper_price") if pp_raw is not None else None
+            ps_raw = _blank_to_none(row.get("paper_shares"))
+            paper_shares = _parse_strict_int(ps_raw, "paper_shares", min_value=1) if ps_raw is not None else None
+            pf_raw = _blank_to_none(row.get("paper_fee"))
+            paper_fee = _validate_non_negative_float(pf_raw, "paper_fee") if pf_raw is not None else None
+
+            ap_raw = _blank_to_none(row.get("actual_price"))
+            if ap_raw is None:
+                actual_price = None
+            elif actual_status in NON_EXECUTED_STATUSES:
+                if isinstance(ap_raw, bool) or ap_raw not in (0, 0.0):
+                    raise ValueError(f"状态 {actual_status} 不应填写成交价 actual_price")
+                actual_price = ap_raw
+            else:
+                actual_price = _validate_positive_float(ap_raw, "actual_price")
+            as_raw = _blank_to_none(row.get("actual_shares"))
+            actual_shares = _parse_strict_int(as_raw, "actual_shares", min_value=0) if as_raw is not None else 0
+            af_raw = _blank_to_none(row.get("actual_fee"))
+            actual_fee = _validate_non_negative_float(af_raw, "actual_fee") if af_raw is not None else 0.0
+            note = str(_blank_to_none(row.get("note")) or "")
+
+            ref = lookup_paper_reference(
+                ledger_path,
+                trade_day=trade_day,
+                strategy_id=strategy_id,
+                code=code,
+                side=side,
+                paper_action=paper_action,
+                batch_id=batch_id or None,
+                rule_version=rule_version,
+                origin_order_key=origin_order_key or None,
+                fill_seq=fill_seq,
+                ref_import_key=ref_key or None,
+                paper_price=paper_price,
+                paper_shares=paper_shares,
+                prefer_unmatched=False,
+                raise_on_ambiguous=True,
+            )
+            if ref is None and (ref_key or origin_order_key or fill_seq is not None):
+                raise ValueError("显式订单键与参考单不匹配")
+            if ref is not None:
+                paper_action = paper_action or ref.paper_action
+                paper_price = paper_price if paper_price is not None else ref.paper_price
+                paper_shares = paper_shares if paper_shares is not None else ref.paper_shares
+                if paper_fee is None:
+                    paper_fee = ref.paper_fee
+                batch_id = batch_id or ref.batch_id
+                if rule_version is None:
+                    rule_version = ref.rule_version
+                origin_order_key = origin_order_key or ref.origin_order_key
+                if fill_seq is None:
+                    fill_seq = ref.fill_seq
+                ref_key = ref_key or ref.import_key
+
+            if paper_action is None or paper_price is None or paper_shares is None:
+                raise ValueError("缺少 paper_action/paper_price/paper_shares，且台账中无匹配参考单")
+
+            rec = ExecutionRecord(
+                trade_day=trade_day,
+                batch_id=batch_id,
+                strategy_id=strategy_id,
+                rule_version=rule_version,
+                code=code,
+                side=side,
+                paper_action=paper_action,
+                origin_order_key=origin_order_key,
+                fill_seq=fill_seq,
+                ref_import_key=ref_key,
+                paper_price=paper_price,
+                paper_shares=paper_shares,
+                paper_fee=paper_fee,
+                actual_status=actual_status,
+                actual_price=actual_price,
+                actual_shares=actual_shares,
+                actual_fee=actual_fee,
+                note=note,
+            ).normalized()
+
+            sig = _record_identity_signature(rec)
+            if sig in existing_sigs or sig in batch_sigs:
+                skipped_duplicate += 1
+                continue
+            if rec.ref_import_key and rec.ref_import_key in existing_by_ref:
+                raise ValueError("该参考单已存在不同内容的实盘记录（冲突拒绝覆盖）")
+            if rec.ref_import_key and rec.ref_import_key in batch_refs:
+                raise ValueError("同一批次内重复认领了同一参考单")
+
+            to_insert.append(rec)
+            batch_sigs.add(sig)
+            if rec.ref_import_key:
+                batch_refs.add(rec.ref_import_key)
+        except Exception as exc:
+            errors.append({"row": row_num, "error": sanitize_note(exc, max_len=160)})
+
+    if not errors and to_insert and (
+        existing_refs or any(r.ref_import_key or r.origin_order_key or r.fill_seq is not None for r in to_insert)
+    ):
+        try:
+            match_paper_references(existing_refs, [*existing_records, *to_insert])
+        except ValueError as exc:
+            errors.append({"row": 0, "error": sanitize_note(exc, max_len=160)})
+
+    inserted = 0
+    if not dry_run and not errors and to_insert:
+        if _is_jsonl_path(ledger_path):
+            payload = "".join(
+                json.dumps(rec.to_dict(), ensure_ascii=False, sort_keys=True) + "\n"
+                for rec in to_insert
+            )
+            ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            with ledger_path.open("a", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            inserted = len(to_insert)
+        else:
+            with closing(init_sqlite_ledger(ledger_path)) as db:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    cur_refs = load_paper_references(ledger_path)
+                    cur_recs = load_records(ledger_path)
+                    if cur_refs or any(
+                        r.ref_import_key or r.origin_order_key or r.fill_seq is not None for r in to_insert
+                    ):
+                        match_paper_references(cur_refs, [*cur_recs, *to_insert])
+                    db.executemany(
+                        """INSERT INTO execution_records(
+                            record_id, trade_day, batch_id, strategy_id, rule_version, code, side,
+                            paper_action, origin_order_key, fill_seq, ref_import_key,
+                            paper_price, paper_shares, paper_fee, actual_status,
+                            actual_price, actual_shares, actual_fee, note, created_at
+                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        [
+                            (
+                                r.record_id, r.trade_day, r.batch_id, r.strategy_id, r.rule_version,
+                                r.code, r.side, r.paper_action, r.origin_order_key, r.fill_seq,
+                                r.ref_import_key, r.paper_price, r.paper_shares, r.paper_fee,
+                                r.actual_status, r.actual_price, r.actual_shares, r.actual_fee,
+                                r.note, r.created_at,
+                            )
+                            for r in to_insert
+                        ],
+                    )
+                    inserted = len(to_insert)
+
+    return {
+        "dry_run": dry_run,
+        "parsed": len(raw_rows),
+        "validated": len(to_insert),
+        "inserted": inserted,
+        "skipped_duplicate": skipped_duplicate,
+        "errors": errors,
+        "ok": len(errors) == 0,
+    }
 
 
 def match_paper_references(
@@ -1859,6 +2190,10 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--from-day", default=None)
     imp.add_argument("--to-day", default=None)
 
+    imp_act = sub.add_parser("import-actuals", help="从 CSV/JSON/JSONL 批量校验并幂等导入人工成交记录")
+    imp_act.add_argument("--source", type=Path, required=True, help="包含人工成交记录的 .csv / .json / .jsonl 文件")
+    imp_act.add_argument("--dry-run", action="store_true", help="仅校验匹配与重复/冲突，不写入台账")
+
     rep = sub.add_parser("report", help="统计滑点、成交率、拖累与阈值告警")
     rep.add_argument("--batch-id", default=None)
     rep.add_argument("--strategy-id", default=None)
@@ -1985,6 +2320,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(json.dumps(stats, ensure_ascii=False))
         return 0
+
+    if args.command == "import-actuals":
+        stats = import_actual_records(args.ledger, args.source, dry_run=args.dry_run)
+        print(json.dumps(stats, ensure_ascii=False))
+        return 0 if stats["ok"] else 2
 
     if args.command == "report":
         recs = load_records(

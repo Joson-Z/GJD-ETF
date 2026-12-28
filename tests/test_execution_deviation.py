@@ -598,6 +598,365 @@ class ExecutionDeviationTests(unittest.TestCase):
         self.assertEqual(len(only_q005), 1)
         self.assertEqual(only_q005[0].code, "515980")
 
+    def test_import_actuals_csv_json_dry_run_idempotent_and_fail_closed(self) -> None:
+        ledger = self.root / "batch_actuals.sqlite"
+        ref_src = self.root / "refs.json"
+        ref_src.write_text(
+            json.dumps(
+                {
+                    "batch_id": "cmp-test",
+                    "strategy_id": "Q003_NAIVE_MA40_CAP",
+                    "rule_version": 3,
+                    "fills": [
+                        {
+                            "day": "2026-12-28",
+                            "code": "588170",
+                            "side": "buy",
+                            "action": "open_buy",
+                            "price": 0.700,
+                            "shares": 3000,
+                            "fee": 0.21,
+                            "fill_seq": 0,
+                            "order_key": "k1",
+                        },
+                        {
+                            "day": "2026-12-28",
+                            "code": "588170",
+                            "side": "buy",
+                            "action": "limit_buy",
+                            "price": 0.685,
+                            "shares": 2000,
+                            "fee": 0.14,
+                            "fill_seq": 1,
+                            "order_key": "k2",
+                        },
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        imp = ed.import_paper_orders(ledger, ref_src)
+        self.assertEqual(imp["inserted"], 2)
+
+        csv_path = self.root / "actuals.csv"
+        csv_path.write_text(
+            "trade_day,strategy_id,code,side,fill_seq,actual_status,actual_price,actual_shares,actual_fee,note\n"
+            "2026-12-28,Q003_NAIVE_MA40_CAP,588170,buy,0,filled,0.701,3000,0.30,开盘人工成交\n"
+            "2026-12-28,Q003_NAIVE_MA40_CAP,588170,buy,1,missed,,0,0,午后未盯盘\n",
+            encoding="utf-8-sig",
+        )
+        dry = ed.import_actual_records(ledger, csv_path, dry_run=True)
+        self.assertTrue(dry["ok"])
+        self.assertEqual(dry["validated"], 2)
+        self.assertEqual(dry["inserted"], 0)
+        self.assertEqual(len(ed.load_records(ledger)), 0)
+
+        saved = ed.import_actual_records(ledger, csv_path)
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["inserted"], 2)
+        self.assertEqual(len(ed.load_records(ledger)), 2)
+
+        # Idempotent re-import
+        rerun = ed.import_actual_records(ledger, csv_path)
+        self.assertTrue(rerun["ok"])
+        self.assertEqual(rerun["inserted"], 0)
+        self.assertEqual(rerun["skipped_duplicate"], 2)
+
+        # Conflicting overwrite for already-claimed ref fails closed (0 inserted)
+        conflict_json = self.root / "conflict.json"
+        conflict_json.write_text(
+            json.dumps(
+                [
+                    {
+                        "trade_day": "2026-12-28",
+                        "strategy_id": "Q003_NAIVE_MA40_CAP",
+                        "code": "588170",
+                        "side": "buy",
+                        "fill_seq": 0,
+                        "actual_status": "filled",
+                        "actual_price": 0.705,
+                        "actual_shares": 3000,
+                        "actual_fee": 0.30,
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        conflict = ed.import_actual_records(ledger, conflict_json)
+        self.assertFalse(conflict["ok"])
+        self.assertEqual(conflict["inserted"], 0)
+        self.assertEqual(len(conflict["errors"]), 1)
+
+        # Ambiguous row without fill_seq fails closed on whole batch (atomic 0 write)
+        ledger2 = self.root / "batch_atomic.sqlite"
+        ed.import_paper_orders(ledger2, ref_src)
+        ambig_json = self.root / "ambig.json"
+        ambig_json.write_text(
+            json.dumps(
+                {
+                    "records": [
+                        {
+                            "trade_day": "2026-12-28",
+                            "strategy_id": "Q003_NAIVE_MA40_CAP",
+                            "code": "588170",
+                            "side": "buy",
+                            "fill_seq": 0,
+                            "actual_status": "filled",
+                            "actual_price": 0.701,
+                            "actual_shares": 3000,
+                            "actual_fee": 0.30,
+                        },
+                        {
+                            "trade_day": "2026-12-28",
+                            "strategy_id": "Q003_NAIVE_MA40_CAP",
+                            "code": "588170",
+                            "side": "buy",
+                            "actual_status": "missed",
+                            "actual_shares": 0,
+                            "actual_fee": 0,
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        ambig = ed.import_actual_records(ledger2, ambig_json)
+        self.assertFalse(ambig["ok"])
+        self.assertEqual(ambig["inserted"], 0)
+        self.assertEqual(len(ed.load_records(ledger2)), 0)
+
+    def test_strict_numeric_validation_rejects_truncation_bool_non_finite_and_overflow(self) -> None:
+        bad_ints = [
+            100.5,
+            "100.5",
+            100.0,
+            "100.0",
+            1e2,
+            "1e2",
+            True,
+            False,
+            "True",
+            "nan",
+            "inf",
+            "-inf",
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            -100,
+            "-100",
+            10**20,
+            "100000000000000000000",
+            "1_000",
+            "abc",
+        ]
+        for bad in bad_ints:
+            with self.assertRaises(ValueError, msg=f"paper_shares should reject {bad!r}"):
+                ed.ExecutionRecord(
+                    "2026-12-28", "Q003", "588170", "buy", "open_buy",
+                    1.0, bad, "filled", 1.001, 100, 0.1,  # type: ignore[arg-type]
+                ).normalized()
+            with self.assertRaises(ValueError, msg=f"actual_shares should reject {bad!r}"):
+                ed.ExecutionRecord(
+                    "2026-12-28", "Q003", "588170", "buy", "open_buy",
+                    1.0, 1000, "filled", 1.001, bad, 0.1,  # type: ignore[arg-type]
+                ).normalized()
+
+        # Zero paper_shares and bool/empty/nan/inf floats are rejected
+        for bad_float in (True, False, "nan", "inf", "-inf", float("nan"), float("inf"), "", " ", -0.1, 0):
+            with self.assertRaises(ValueError, msg=f"paper_price should reject {bad_float!r}"):
+                ed.ExecutionRecord(
+                    "2026-12-28", "Q003", "588170", "buy", "open_buy",
+                    bad_float, 1000, "filled", 1.0, 1000, 0.1,  # type: ignore[arg-type]
+                ).normalized()
+        with self.assertRaises(ValueError):
+            ed.ExecutionRecord(
+                "2026-12-28", "Q003", "588170", "buy", "open_buy",
+                1.0, 0, "missed", None, 0, 0.0,
+            ).normalized()
+        with self.assertRaises(ValueError):
+            ed.ExecutionRecord(
+                "2026-12-28", "Q003", "588170", "buy", "open_buy",
+                1.0, 1000, "missed", False, 0, 0.0,  # type: ignore[arg-type]
+            ).normalized()
+        with self.assertRaises(ValueError):
+            ed.ExecutionRecord.from_dict(
+                {
+                    "trade_day": "2026-12-28",
+                    "strategy_id": "Q003",
+                    "code": "588170",
+                    "side": "buy",
+                    "paper_action": "open_buy",
+                    "paper_price": 1.0,
+                    "paper_shares": "100.5",
+                    "actual_status": "filled",
+                    "actual_price": 1.001,
+                    "actual_shares": 100,
+                }
+            )
+
+    def test_import_actuals_whole_batch_rollback_csv_json_jsonl(self) -> None:
+        ref_src = self.root / "refs_rb.json"
+        ref_src.write_text(
+            json.dumps(
+                {
+                    "batch_id": "cmp-rb",
+                    "strategy_id": "Q003_NAIVE_MA40_CAP",
+                    "rule_version": 3,
+                    "fills": [
+                        {
+                            "day": "2026-12-28", "code": "588170", "side": "buy",
+                            "action": "open_buy", "price": 0.700, "shares": 3000,
+                            "fee": 0.21, "fill_seq": 0, "order_key": "rb1",
+                        },
+                        {
+                            "day": "2026-12-28", "code": "588170", "side": "buy",
+                            "action": "limit_buy", "price": 0.685, "shares": 2000,
+                            "fee": 0.14, "fill_seq": 1, "order_key": "rb2",
+                        },
+                        {
+                            "day": "2026-12-29", "code": "588170", "side": "sell",
+                            "action": "open_sell", "price": 0.720, "shares": 3000,
+                            "fee": 0.22, "fill_seq": 0, "order_key": "rb3",
+                        },
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        for ledger_suffix in (".sqlite", ".jsonl"):
+            ledger = self.root / f"rb_ledger{ledger_suffix}"
+            ed.import_paper_orders(ledger, ref_src)
+            # Pre-seed one valid record so we verify rollback preserves prior state
+            seed_ref = ed.load_paper_references(ledger, from_day="2026-12-29")[0]
+            ed.append_record(
+                ledger,
+                ed.ExecutionRecord(
+                    trade_day=seed_ref.trade_day,
+                    batch_id=seed_ref.batch_id,
+                    strategy_id=seed_ref.strategy_id,
+                    rule_version=seed_ref.rule_version,
+                    code=seed_ref.code,
+                    side=seed_ref.side,
+                    paper_action=seed_ref.paper_action,
+                    origin_order_key=seed_ref.origin_order_key,
+                    fill_seq=seed_ref.fill_seq,
+                    ref_import_key=seed_ref.import_key,
+                    paper_price=seed_ref.paper_price,
+                    paper_shares=seed_ref.paper_shares,
+                    actual_status="filled",
+                    actual_price=0.721,
+                    actual_shares=3000,
+                    actual_fee=0.30,
+                ),
+            )
+            before = ed.load_records(ledger)
+            self.assertEqual(len(before), 1)
+
+            # 1) CSV batch with valid row + truncated float actual_shares -> 0 inserted
+            bad_csv = self.root / f"bad_float{ledger_suffix}.csv"
+            bad_csv.write_text(
+                "trade_day,strategy_id,code,side,fill_seq,actual_status,actual_price,actual_shares,actual_fee\n"
+                "2026-12-28,Q003_NAIVE_MA40_CAP,588170,buy,0,filled,0.701,3000,0.30\n"
+                "2026-12-28,Q003_NAIVE_MA40_CAP,588170,buy,1,filled,0.686,2000.5,0.20\n",
+                encoding="utf-8-sig",
+            )
+            res_csv = ed.import_actual_records(ledger, bad_csv)
+            self.assertFalse(res_csv["ok"])
+            self.assertEqual(res_csv["inserted"], 0)
+            self.assertEqual(len(res_csv["errors"]), 1)
+            self.assertEqual(ed.load_records(ledger), before)
+
+            # 2) CSV batch with scientific notation / nan / inf / bool shares -> 0 inserted
+            for bad_share in ("1e2", "nan", "inf", "True", "2000.0", "999999999999999999999"):
+                bad_csv.write_text(
+                    "trade_day,strategy_id,code,side,fill_seq,actual_status,actual_price,actual_shares,actual_fee\n"
+                    "2026-12-28,Q003_NAIVE_MA40_CAP,588170,buy,0,filled,0.701,3000,0.30\n"
+                    f"2026-12-28,Q003_NAIVE_MA40_CAP,588170,buy,1,filled,0.686,{bad_share},0.20\n",
+                    encoding="utf-8-sig",
+                )
+                res = ed.import_actual_records(ledger, bad_csv)
+                self.assertFalse(res["ok"], f"Expected failure for {bad_share}")
+                self.assertEqual(res["inserted"], 0)
+                self.assertEqual(ed.load_records(ledger), before)
+
+            # 3) JSONL batch with valid row + conflicting duplicate claim -> 0 inserted
+            bad_jsonl = self.root / f"bad_dup{ledger_suffix}.jsonl"
+            bad_jsonl.write_text(
+                "\n".join(
+                    [
+                        json.dumps({
+                            "trade_day": "2026-12-28", "strategy_id": "Q003_NAIVE_MA40_CAP",
+                            "code": "588170", "side": "buy", "fill_seq": 0,
+                            "actual_status": "filled", "actual_price": 0.701,
+                            "actual_shares": 3000, "actual_fee": 0.30,
+                        }),
+                        json.dumps({
+                            "trade_day": "2026-12-28", "strategy_id": "Q003_NAIVE_MA40_CAP",
+                            "code": "588170", "side": "buy", "fill_seq": 0,
+                            "actual_status": "filled", "actual_price": 0.709,
+                            "actual_shares": 3000, "actual_fee": 0.30,
+                        }),
+                    ]
+                ) + "\n",
+                encoding="utf-8",
+            )
+            res_jsonl = ed.import_actual_records(ledger, bad_jsonl)
+            self.assertFalse(res_jsonl["ok"])
+            self.assertEqual(res_jsonl["inserted"], 0)
+            self.assertEqual(ed.load_records(ledger), before)
+
+            # 4) JSONL batch with valid row + bool paper_shares -> 0 inserted
+            bad_jsonl_bool = self.root / f"bad_bool{ledger_suffix}.jsonl"
+            bad_jsonl_bool.write_text(
+                "\n".join(
+                    [
+                        json.dumps({
+                            "trade_day": "2026-12-28", "strategy_id": "Q003_NAIVE_MA40_CAP",
+                            "code": "588170", "side": "buy", "fill_seq": 0,
+                            "actual_status": "filled", "actual_price": 0.701,
+                            "actual_shares": 3000, "actual_fee": 0.30,
+                        }),
+                        json.dumps({
+                            "trade_day": "2026-12-28", "strategy_id": "Q003_NAIVE_MA40_CAP",
+                            "code": "588170", "side": "buy", "fill_seq": 1,
+                            "paper_shares": True,
+                            "actual_status": "filled", "actual_price": 0.686,
+                            "actual_shares": 2000, "actual_fee": 0.20,
+                        }),
+                    ]
+                ) + "\n",
+                encoding="utf-8",
+            )
+            res_bool = ed.import_actual_records(ledger, bad_jsonl_bool)
+            self.assertFalse(res_bool["ok"])
+            self.assertEqual(res_bool["inserted"], 0)
+            self.assertEqual(ed.load_records(ledger), before)
+
+            # 5) Clean JSONL batch with identical duplicate row is idempotent and inserts 2 distinct rows
+            good_jsonl = self.root / f"good{ledger_suffix}.jsonl"
+            row0 = json.dumps({
+                "trade_day": "2026-12-28", "strategy_id": "Q003_NAIVE_MA40_CAP",
+                "code": "588170", "side": "buy", "fill_seq": 0,
+                "actual_status": "filled", "actual_price": 0.701,
+                "actual_shares": " 3000 ", "actual_fee": 0.30,
+            })
+            row1 = json.dumps({
+                "trade_day": "2026-12-28", "strategy_id": "Q003_NAIVE_MA40_CAP",
+                "code": "588170", "side": "buy", "fill_seq": 1,
+                "actual_status": "missed", "actual_shares": 0, "actual_fee": 0,
+            })
+            good_jsonl.write_text("\n".join([row0, row0, row1]) + "\n", encoding="utf-8")
+            res_ok = ed.import_actual_records(ledger, good_jsonl)
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["inserted"], 2)
+            self.assertEqual(res_ok["skipped_duplicate"], 1)
+            self.assertEqual(len(ed.load_records(ledger)), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
