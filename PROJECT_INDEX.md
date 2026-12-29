@@ -19,6 +19,7 @@
 | Q007 独立行情份额、净值行动与时点核验（本地未跟踪） | `tools/q007_market_collect.py`、`tools/q007_fund_evidence.py`、`tools/q007_evidence_check.py` | `tests/test_q007_market_collect.py`、`tests/test_q007_fund_evidence.py`、`tests/test_q007_evidence_check.py`，统一 JSONL 与 `time-evidence.jsonl` 版本摘要绑定契约、管理人净值交叉核验、外部日历与 `ready_for_full_q007_backtest=false` |
 | Q007 多年历史数据离线联验 | `tools/q007_history_diagnostic.py` | `tests/test_q007_history_diagnostic.py`，只读合并分年原件，对照开市日、上市日及跨源成交差异，分别输出五年和压力段的缺口与时间证据。仅用于数据诊断 |
 | Q007 多年分红与份额变更 | [公告核对](tools/q007_action_history.py) | [测试](tests/test_q007_action_history.py)，按公告页码、代码、文档与 F10 逐项对照。撤销单列，保留原始拆分或合并精度 |
+| Q007 本地接收记录 | [一次采集与截止时点重放](tools/q007_observations.py) | [测试](tests/test_q007_observations.py)，核验原件、失败、修订、时序、跨日隔离和外部检查点。接收时刻不替代历史发布时间 |
 | 前瞻副本与手机进度卡一体联验（本地未跟踪） | `tools/check_validation_bundle.py`、`tools/check_strategy_validation_ui.py` | `tests/test_check_validation_bundle.py`，同目录隔离、拒绝 WAL/拼接、1/19/20/40/60/61 日节点与显式本地报告目录 360/390px 手机验收 |
 | 盘初开盘复盘与板块强弱静态报告（本地未跟踪） | `tools/opening_review.py` | `tests/test_opening_review.py`，09:35/09:45/10:00 因果采样、三文件防覆盖合并回放、A 股广度隔离、离线 360px/390px 静态页 |
 | Windows 回归环境与隐私检查归属诊断（本地未跟踪） | `tools/check_regression_env.py` | `tests/test_check_regression_env.py`，独立子进程空值复现、环境错误不记通过、脱敏分类归属 |
@@ -74,6 +75,7 @@
 | `fund-review.sqlite` | `reviews(day)`，仅净值日期、发送状态和检查时间 | `etf_monitor/fund_review.py` |
 | `monitor.sqlite` | `alert_rules(id)`、`alert_events(id)`，事件另有 `UNIQUE(rule_id, rule_version, delivery_mode, dedup_period)` | [alerts](etf_monitor/alerts.py) |
 | `history.sqlite` | `daily(symbol, day)`、`units(code, day)`、`articles(url)` | [history](tools/history.py) |
+| `q007-receipts.sqlite`（独立本地） | `identity`（唯一模式及版本）、`packets(seq)`，摘要唯一，保留原始响应 | [接收隔离与重放](tools/q007_observations.py) |
 | `research.sqlite` | `rules(id, version)`、`snapshots(hash)` | [research_archive](tools/research_archive.py) |
 | `paper_forward.sqlite` | `forward_runs(run_id)`、`forward_states(state_key)`、`forward_plans(plan_key)`、`forward_settlements(settle_key)`、`forward_batches(batch_id)`、`forward_batch_events(event_id)`、`forward_market_snapshots(snapshot_id)`、`forward_reconciliations(reconcile_id)`、`forward_alerts(alert_id)` | `tools/paper_forward.py`、`tools/paper_forward_integrity.py` |
 
