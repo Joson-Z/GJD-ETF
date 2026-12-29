@@ -1976,6 +1976,18 @@ class PublicReadOnlyClient:
         raise last_exc
 
 
+def sse_announcement_params(code: str, title_kw: str, start_day: str, end_day: str,
+                            page: int, page_size: int) -> dict[str, Any]:
+    # SSE returns the requested page number but the first page's rows if either bound stays at 1.
+    return {
+        "isPagination": "true", "pageHelp.pageSize": page_size, "pageHelp.pageNo": page,
+        "pageHelp.beginPage": page, "pageHelp.cacheSize": 1, "pageHelp.endPage": page,
+        "type": "inParams", "sqlId": "COMMON_PL_JJXX_JJGG_NEW_L", "TITLE": title_kw,
+        "SECURITY_CODE": code, "BULLETIN_TYPE": "", "START_DATE": start_day,
+        "END_DATE": end_day, "DATE_DESC": 1,
+    }
+
+
 def _fetch_sse_announcements(
     client: PublicReadOnlyClient,
     *,
@@ -1996,22 +2008,7 @@ def _fetch_sse_announcements(
     complete = False
 
     for page in range(1, max_pages + 1):
-        params = {
-            "isPagination": "true",
-            "pageHelp.pageSize": page_size,
-            "pageHelp.pageNo": page,
-            "pageHelp.beginPage": 1,
-            "pageHelp.cacheSize": 1,
-            "pageHelp.endPage": 1,
-            "type": "inParams",
-            "sqlId": "COMMON_PL_JJXX_JJGG_NEW_L",
-            "TITLE": title_kw,
-            "SECURITY_CODE": code,
-            "BULLETIN_TYPE": "",
-            "START_DATE": start_day,
-            "END_DATE": end_day,
-            "DATE_DESC": 1,
-        }
+        params = sse_announcement_params(code, title_kw, start_day, end_day, page, page_size)
         payload, raw = client.get_json(
             "https://query.sse.com.cn/commonQuery.do",
             params=params,
@@ -2021,6 +2018,9 @@ def _fetch_sse_announcements(
         ph = payload.get("pageHelp") or {}
         if total_expected is None and ph.get("total") is not None:
             total_expected = int(ph["total"])
+        if (ph.get("total") is None or int(ph["total"]) != total_expected
+                or int(ph.get("pageNo", page)) != page):
+            return rows, raw_pages, False
         page_rows = payload.get("result") or ph.get("data") or []
         rows.extend(page_rows)
         if total_expected is not None and len(rows) >= total_expected:

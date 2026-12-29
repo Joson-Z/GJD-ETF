@@ -18,6 +18,7 @@
 | Q007 跨资产轮动盘点与预注册方案（研究态） | `tools/q007_asset_study.py` | `tests/test_q007_asset_study.py`，只读历史库盘点、相关性与缺口阻断，结果仅写 `data/q007-research/` |
 | Q007 独立行情份额、净值行动与时点核验（本地未跟踪） | `tools/q007_market_collect.py`、`tools/q007_fund_evidence.py`、`tools/q007_evidence_check.py` | `tests/test_q007_market_collect.py`、`tests/test_q007_fund_evidence.py`、`tests/test_q007_evidence_check.py`，统一 JSONL 与 `time-evidence.jsonl` 版本摘要绑定契约、管理人净值交叉核验、外部日历与 `ready_for_full_q007_backtest=false` |
 | Q007 多年历史数据离线联验 | `tools/q007_history_diagnostic.py` | `tests/test_q007_history_diagnostic.py`，只读合并分年原件，对照开市日、上市日及跨源成交差异，分别输出五年和压力段的缺口与时间证据。仅用于数据诊断 |
+| Q007 多年分红与份额变更 | [公告核对](tools/q007_action_history.py) | [测试](tests/test_q007_action_history.py)，按公告页码、代码、文档与 F10 逐项对照。撤销单列，保留原始拆分或合并精度 |
 | 前瞻副本与手机进度卡一体联验（本地未跟踪） | `tools/check_validation_bundle.py`、`tools/check_strategy_validation_ui.py` | `tests/test_check_validation_bundle.py`，同目录隔离、拒绝 WAL/拼接、1/19/20/40/60/61 日节点与显式本地报告目录 360/390px 手机验收 |
 | 盘初开盘复盘与板块强弱静态报告（本地未跟踪） | `tools/opening_review.py` | `tests/test_opening_review.py`，09:35/09:45/10:00 因果采样、三文件防覆盖合并回放、A 股广度隔离、离线 360px/390px 静态页 |
 | Windows 回归环境与隐私检查归属诊断（本地未跟踪） | `tools/check_regression_env.py` | `tests/test_check_regression_env.py`，独立子进程空值复现、环境错误不记通过、脱敏分类归属 |
