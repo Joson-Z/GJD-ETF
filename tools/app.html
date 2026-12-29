@@ -19,6 +19,17 @@ nav{border-top:1px solid #dfe8e5;padding-bottom:env(safe-area-inset-bottom)}
 .segments{display:flex;gap:6px;margin-bottom:12px}.segments button{background:white;border-radius:12px;flex:1;font-size:14px}.segments button.on{background:#124b46;color:white}
 .tag{display:inline-block;font-size:12px;background:#e6f3ef;color:#146658;border-radius:7px;padding:3px 8px}
 .chart{display:block;width:100%;margin:12px 0 2px}.compact{font-size:14px}iframe{border:0;width:100%;height:100%;display:block}#detail{min-height:0}#detail[hidden],#view[hidden]{display:none}
+.sv-road{margin:12px 0;font-size:12px;color:#4b6663}
+.sv-road ol{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));list-style:none;padding:0;margin:0}
+.sv-road li{position:relative;text-align:center;line-height:1.5;overflow-wrap:anywhere}
+.sv-road li::before{display:block;content:"";width:10px;height:10px;background:#fff;margin:0 auto 4px;border:2px solid #adc1bd;border-radius:50%;box-sizing:border-box}
+.sv-road li+li::after{content:"";position:absolute;top:4px;height:2px;left:calc(-50% + 5px);width:calc(100% - 10px);background:#dbe6e3}
+.sv-road li[data-reached="true"]::before,.sv-road li[data-reached="true"]::after{border-color:#197566;background:#197566}
+.sv-road li[aria-current="step"]::before{border-color:#197566;box-shadow:0 0 0 3px #dcf2ed}
+.sv-road li[aria-current="step"],.sv-road li[data-reached="true"] b{color:#075a4e;font-weight:700}
+.sv-road b,.sv-road span{display:block}
+.sv-road .sv-pending{color:#905313;font-weight:700}
+.sv-road p{margin:8px 0 0;background:#edf6f3;border-radius:8px;padding:7px 10px;line-height:1.6}
 @media(min-width:730px){.grid{grid-template-columns:1fr 1fr}main{padding-top:22px}}
 @media(max-width:355px){main{padding:10px}article{padding:12px}.row{font-size:14px}}
 
@@ -879,6 +890,7 @@ function svResolveBase(){
  }catch{}
  return './strategy-validation';
 }
+let svReady;
 let svState={loaded:false,loading:false,error:'',errKind:'',progress:null,index:null,reportCache:{},reportError:'',reportLoading:false,activeReportId:''};
 function svValidateProgress(p){
  if(!p||typeof p!=='object'||Array.isArray(p))return {ok:false,kind:'corrupt',reason:'进度文件不是有效的 JSON 对象'};
@@ -896,6 +908,7 @@ function svValidateProgress(p){
  if(p.mode!=='simulated'){
   const genMs=typeof p.generated_at==='string'?Date.parse(p.generated_at):NaN;
   if(!Number.isFinite(genMs))issues.push('缺少或无效的生成时间戳 generated_at');
+  else if(genMs>Date.now())issues.push('生成时间晚于当前时间');
   else if(Date.now()-genMs>SV_STALE_MS){
    const hrs=((Date.now()-genMs)/3600000).toFixed(1);
    issues.push('进度快照已过期（距今 '+hrs+' 小时未更新）');
@@ -909,12 +922,37 @@ function svValidateIndex(idx){
  if(!Array.isArray(idx.entries))return null;
  return idx;
 }
+const svEntryFields=['key','batch_id','eval_rule_version','milestone_day','cutoff_day','source_sha256','status','review_status'];
+function svMatchesEntry(doc,entry){
+ return Boolean(doc&&entry&&svEntryFields.every(k=>entry[k]&&doc[k]===entry[k]));
+}
+function svIndexIssue(p,idx){
+ const days=p.verified_common_days,ms=p.milestones;
+ if(!idx)return days>=20||p.latest_report?'报告索引缺失或格式无效':'';
+ if(idx.batch_id!==p.batch_id||idx.mode!==p.mode||idx.eval_rule_version!==p.eval_rule_version)
+  return '报告索引的批次、来源模式或规则版本与进度不一致';
+ const seen=new Set();
+ for(const entry of idx.entries){
+  const n=entry&&entry.milestone_day;
+  if(!Number.isInteger(n)||n<=0||n%20||n>days||seen.has(n))return '报告节点重复、越界或不在 20 日周期内';
+  seen.add(n);
+  const rid=svReportIdFromEntry(entry);
+  if(!SV_REPORT_ID_RE.test(rid)||entry.json_path!=='reports/'+rid+'.json'||entry.batch_id!==p.batch_id||
+   entry.eval_rule_version!==p.eval_rule_version||entry.key!==p.batch_id+':'+p.eval_rule_version+':'+rid||
+   !entry.cutoff_day||entry.cutoff_day>p.data_cutoff_day||!entry.source_sha256||!Object.hasOwn(SV_REPORT_STATUS_MAP,entry.status)||
+   !Object.hasOwn(SV_REVIEW_STATUS_MAP,entry.review_status))return '报告标识、日期或来源与验证进度不一致';
+  const review=n===60?ms.formal_review_60:n===120?ms.stability_review_120:null;
+  if(review&&review.review_status!==entry.review_status)return '报告复核状态与验证进度不一致';
+ }
+ if(p.status==='active'&&seen.size!==Math.floor(days/20))return '报告索引缺少到期节点';
+ if(idx.entries.filter(e=>e.status!=='report_pending').length!==ms.generated_report_count)return '报告份数与验证进度不一致';
+ if((seen.size||p.latest_report)&&!svMatchesEntry(p.latest_report,idx.entries[idx.entries.length-1]))return '最新报告与进度快照不一致';
+ return '';
+}
 function svCheckLeaderboardMismatch(p){
  const lb=pfCache&&pfCache.leaderboard;
  if(!lb||typeof lb!=='object'||!p)return '';
- if(typeof lb.batch_id==='string'&&lb.batch_id&&lb.batch_id!==p.batch_id){
-  return '';
- }
+ if(lb.batch_id!==p.batch_id)return '排行榜与验证卡的批次不一致';
  const diffs=[];
  if(Number.isInteger(lb.common_days)&&Number.isInteger(p.verified_common_days)&&lb.common_days!==p.verified_common_days){
   diffs.push('有效共同日不一致（排行榜 '+lb.common_days+' 日 vs 验证卡 '+p.verified_common_days+' 日）');
@@ -951,6 +989,33 @@ function svRegimeHtml(rc){
  return '<div class="sv-regimes">'+items.map(([k,v])=>'<div class="sv-reg"><small>'+svEsc(k)+'</small><b>'+(Number.isInteger(v)?v+'日':'—')+'</b></div>').join('')+'</div>'+
   '<small>已预热 '+Number(rc.warmed_days||0)+'/'+Number(rc.total_days||0)+' 日 · *高波动为叠加标签，可与上涨/震荡/下跌重叠。</small>'+uncov+insuff;
 }
+function svRoadmap(days,ms,entries){
+ // Day counts measure coverage. Neither an elapsed day nor a report implies approval.
+ const eng=ms.engineering_check||{},first=ms.formal_review_60||{},stable=ms.stability_review_120||{};
+ const valid=(m,n)=>m.day===n&&m.reached===(days>=n)&&m.remaining_days===Math.max(0,n-days);
+ if(!valid(eng,5)||eng.has_periodic_report!==false||!valid(first,60)||!valid(stable,120)){
+  return '<div class="alert-warn sv-wrap">节点与有效共同日无法核对，阶段图暂不展示。</div>';
+ }
+ const points=days<=60?[[5,'工程核验'],[20,'初评'],[40,'阶段报告'],[60,'首次评审']]:
+  [[60,'首次评审'],[80,'阶段报告'],[100,'阶段报告'],[120,'稳定性评审']];
+ const next=points.find(([n])=>n>days);
+ const items=points.map(([n,label])=>{
+  const reached=days>=n;
+  const report=entries.find(e=>e&&e.milestone_day===n);
+  const review=n===60?first:n===120?stable:null;
+  let state='剩 '+Math.max(0,n-days)+' 日',pending=false;
+  if(reached){
+   if(n===5)state='已到节点';
+   else if(!report||!['settled','review_completed'].includes(report.status))state='报告待补';
+   else if(review)state=review.review_status==='review_completed'?'已复核':'待复核';
+   else state='已出报告';
+   pending=state==='报告待补'||state==='待复核';
+  }
+  return '<li data-day="'+n+'" data-reached="'+reached+'"'+(next&&next[0]===n?' aria-current="step"':'')+'><b>'+n+' 日</b>'+label+'<span'+(pending?' class="sv-pending"':'')+'>'+state+'</span></li>';
+ }).join('');
+ const note=days<20?'<p>'+(eng.reached?'已到第 5 日工程核验节点，需人工核对':'第 5 日仅做工程核验，检查')+'每日 25 格、重复结算、基准和榜单。第 20 日出首份报告。</p>':'';
+ return '<div class="sv-road"><ol aria-label="按有效共同交易日计算的验证节点">'+items+'</ol>'+note+'</div>';
+}
 function renderStrategyValidation(){
  if(!isSvPreviewEnabled())return;
  const box=document.getElementById('sv-slot');
@@ -974,15 +1039,16 @@ function renderStrategyValidation(){
  const isFrozen=p.status==='frozen_benchmark';
  const isBlocked=p.status==='blocked'||hasBlockers;
  const isWaiting=p.status==='waiting_first_settlement';
- const isAbnormal=!check.ok||isStale||Boolean(mismatch)||isBlocked;
+ const indexIssue=svIndexIssue(p,svState.index);
+ const isAbnormal=!check.ok||isStale||Boolean(mismatch)||isBlocked||Boolean(indexIssue);
  const days=Number(p.verified_common_days||0);
  const ms=p.milestones||{};
  const r60=ms.formal_review_60||{},r120=ms.stability_review_120||{},fy=ms.full_year||{};
  const nr=ms.next_report||{},nv=ms.next_review||{};
- const entries=svState.index&&Array.isArray(svState.index.entries)?svState.index.entries:[];
- const latestRep=p.latest_report||(entries.length?entries[entries.length-1]:null);
+ const entries=!indexIssue&&svState.index?svState.index.entries:[];
+ const latestRep=entries.length?entries[entries.length-1]:null;
  const reviewBadge=r120.reached?(r120.review_status==='review_completed'?'稳定性已复核':'待稳定性复核'):r60.reached?(r60.review_status==='review_completed'?'首次评审已复核':'待首次评审'):'';
- const badgeLabel=mismatch?'口径不一致':isStale?'快照已过期':isBlocked?'阻断待查':isFrozen?'基准缺失·已冻结':isWaiting?'等待首日结算':(reviewBadge||p.status_label||SV_STATUS_MAP[p.status]||'验证积累中');
+ const badgeLabel=mismatch?'口径不一致':isStale?'快照已过期':isBlocked?'阻断待查':isFrozen?'基准缺失·已冻结':indexIssue?'报告待核对':isWaiting?'等待首日结算':(reviewBadge||p.status_label||SV_STATUS_MAP[p.status]||'验证积累中');
  const pillCls=isAbnormal?'pill err':(isFrozen||r60.reached||r120.reached)?'pill warn':isWaiting?'pill muted':'pill';
  const headerHtml='<h2>策略验证进度 <span class="'+pillCls+'">'+svEsc(badgeLabel)+'</span></h2>';
  const simHtml=svSimBanner(p.mode,p.mode_label);
@@ -1015,6 +1081,7 @@ function renderStrategyValidation(){
   '<div class="sv-kpi"><small>已存阶段报告</small><b>'+repCount+' 份</b><small>信号 '+Number(p.signal_events_total||0)+' · 成交 '+Number(p.fill_count_total||0)+'</small></div>'+
  '</div>';
  let noticeHtml='';
+ if(indexIssue)noticeHtml+='<div class="alert-err sv-wrap">'+svEsc(indexIssue)+'。已隐藏报告入口。</div>';
  if(mismatch){
   noticeHtml+='<div class="alert-err sv-wrap"><b>与模拟策略排行榜不一致：</b>'+svEsc(mismatch)+'。已撤下正常状态，请核对两份快照版本。</div>';
  }
@@ -1031,6 +1098,8 @@ function renderStrategyValidation(){
    (bList.length?svEsc(bList.join('；')):svEsc(p.status_label||'存在数据缺口'))+
    (missList.length?'<br>待补项：'+svEsc(missList.join('、')):'')+
    '<br>最后可信日期：'+svEsc(p.last_trusted_day||'—')+'（不会跳过缺口累计）。</div>';
+ }else if(indexIssue){
+  // The index cannot support a report or review claim.
  }else if(isWaiting){
   noticeHtml+='<div class="alert-warn">首日计划已就绪（'+svEsc(p.first_planned_day||'—')+'），等待首日完成结算后计入第 1 个有效共同交易日；当前不报错、不展示虚假收益。</div>';
  }else if(r120.reached){
@@ -1073,7 +1142,8 @@ function renderStrategyValidation(){
   const revTxt=e.revision_count>0?' · 修订'+e.revision_count+'次':'';
   return '<a class="sv-rep-link" href="#0/sv-report/'+rid+'"><div><b>'+svEsc(e.milestone_label||('第'+e.milestone_day+'日报告'))+'</b><small>截至 '+svEsc(e.cutoff_day||'—')+' · '+svEsc(stTxt+rvTxt+revTxt)+'</small></div></a>';
  }).join('');
- const bodyHtml=headerHtml+simHtml+metaHtml+kpisHtml+noticeHtml+quickRepHtml+
+ const roadmap=isAbnormal||isFrozen?'':svRoadmap(days,ms,entries);
+ const bodyHtml=headerHtml+simHtml+metaHtml+kpisHtml+roadmap+noticeHtml+quickRepHtml+
   '<details><summary>五策略证据进度（Q001–Q005）</summary>'+stratDetail+'</details>'+
   '<details><summary>市况覆盖与规则口径</summary>'+svRegimeHtml(p.regime_coverage)+ruleHtml+legacyHtml+'</details>'+
   '<details><summary>报告摘要与历史报告（'+entries.length+' 份）</summary>'+latestSummary+(histRows||'<small>尚无已生成阶段报告。</small>')+'</details>'+
@@ -1158,37 +1228,50 @@ function renderSvReportView(){
  const audit=card('缺口、阻断与修订留痕','<h3>待补证据</h3>'+gaps+'<h3>阻断异常</h3>'+blks+'<h3>修订记录</h3>'+revs+xcHtml);
  $('main').innerHTML=backBtn+meta+svWindowCard('本期表现',r.period_window)+svWindowCard('累计表现',r.cumulative_window)+svSpecialReviewCard(r.special_review)+audit+backBtn;
 }
+let svReportRequest=0;
 async function loadSvReport(rid){
+ const request=++svReportRequest;
  if(!SV_REPORT_ID_RE.test(rid)){
   svState.reportError='无效的报告编号：'+rid;svState.reportLoading=false;renderSvReportView();return;
  }
  svState.activeReportId=rid;svState.reportError='';
- if(svState.reportCache[rid]){svState.reportLoading=false;renderSvReportView();return;}
  svState.reportLoading=true;renderSvReportView();
  try{
+  // Direct links must wait for the same progress and index checks as a card click.
+  await svReady;
+  if(request!==svReportRequest)return;
+  const p=svState.progress,idx=svState.index;
+  if(!p||svState.error)throw new Error('验证进度不可用，无法核对报告来源');
+  const issue=svIndexIssue(p,idx);
+  if(issue)throw new Error(issue);
+  const entry=idx&&idx.entries.find(e=>svReportIdFromEntry(e)===rid);
+  if(!entry)throw new Error('报告不在本次验证索引内');
   const bundle=window.__SV_BUNDLE__;
-  if(bundle&&bundle.reports&&typeof bundle.reports==='object'){
-   const hit=bundle.reports[rid]||bundle.reports['reports/'+rid+'.json'];
-   if(!hit)throw new Error('内联包中未包含报告 '+rid);
-   svState.reportCache[rid]=hit;
-  }else{
+  let parsed=svState.reportCache[rid];
+  if(!parsed&&bundle&&bundle.reports&&typeof bundle.reports==='object'){
+   parsed=bundle.reports[rid]||bundle.reports['reports/'+rid+'.json'];
+   if(!parsed)throw new Error('内联包中未包含报告 '+rid);
+  }else if(!parsed){
    const rel='reports/'+rid+'.json';
    if(!SV_REPORT_PATH_RE.test(rel))throw new Error('非法报告路径');
    const res=await fetch(svResolveBase()+'/'+rel,{cache:'no-store'});
    if(res.status===404)throw new Error('报告文件缺失（HTTP 404）：'+rel);
    if(!res.ok)throw new Error('报告加载失败（HTTP '+res.status+'）');
-   let parsed;
    try{parsed=await res.json();}catch{throw new Error('报告 JSON 解析失败（文件损坏）');}
-   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||typeof parsed.schema_version!=='string'||!/^1\.\d+\.\d+$/.test(parsed.schema_version)){
-    throw new Error('报告协议版本不受支持或格式损坏');
-   }
-   svState.reportCache[rid]=parsed;
   }
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||typeof parsed.schema_version!=='string'||!/^1\.\d+\.\d+$/.test(parsed.schema_version)){
+   throw new Error('报告协议版本不受支持或格式损坏');
+  }
+  if(!svMatchesEntry(parsed,entry)||parsed.mode!==p.mode||parsed.mode_label!==p.mode_label)
+   throw new Error('报告与索引、批次或来源不一致，请重新核对本地快照');
+  if(request===svReportRequest)svState.reportCache[rid]=parsed;
  }catch(err){
-  svState.reportError=err&&err.message?err.message:'无法加载阶段报告';
+  if(request===svReportRequest)svState.reportError=err&&err.message?err.message:'无法加载阶段报告';
  }finally{
-  svState.reportLoading=false;
-  if(location.hash==='#0/sv-report/'+rid)renderSvReportView();
+  if(request===svReportRequest){
+   svState.reportLoading=false;
+   if(location.hash==='#0/sv-report/'+rid)renderSvReportView();
+  }
  }
 }
 async function loadStrategyValidation(){
@@ -1254,7 +1337,7 @@ if(isSvPreviewEnabled()){
   if(!tab)renderStrategyValidation();
  };
  window.onhashchange=route;
+ svReady=loadStrategyValidation();
  route();
- loadStrategyValidation();
 }
 </script></html>

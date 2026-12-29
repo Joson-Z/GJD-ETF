@@ -16,13 +16,13 @@
 | 五策略历史回放与全收益基准 | [只读回放](tools/paper_forward_replay.py)、[独立 H00300 缓存](tools/paper_forward_benchmark.py)、[运行方法](README.md#五策略历史回放与全收益基准) | [回放测试](tests/test_paper_forward_replay.py)、[基准测试](tests/test_paper_forward_benchmark.py)，份额滞后、公告采集时间、拆分与分红，基准缺失只暂停排名 |
 | Q006 v1 组合策略离线回测与消融（研究态） | `tools/q006_replay.py`、`tools/q006_ablation.py` | `tests/test_q006_replay.py`、`tests/test_q006_ablation.py`，只读快照复现、原五套对账、消融隔离与零未来函数，结果仅写 `data/q006-v1/` |
 | Q007 跨资产轮动盘点与预注册方案（研究态） | `tools/q007_asset_study.py` | `tests/test_q007_asset_study.py`，只读历史库盘点、相关性与缺口阻断，结果仅写 `data/q007-research/` |
-| Q007 独立行情份额、净值行动与时点核验（本地未跟踪） | `tools/q007_market_collect.py`、`tools/q007_fund_evidence.py`、`tools/q007_evidence_check.py` | `tests/test_q007_market_collect.py`、`tests/test_q007_fund_evidence.py`、`tests/test_q007_evidence_check.py`，统一 JSONL 与 `time-evidence.jsonl` 版本摘要绑定契约、管理人净值交叉核验、外部日历与 `ready_for_full_q007_backtest=false` |
+| Q007 独立行情份额、净值行动与时点核验 | `tools/q007_market_collect.py`、`tools/q007_fund_evidence.py`、`tools/q007_evidence_check.py` | `tests/test_q007_market_collect.py`、`tests/test_q007_fund_evidence.py`、`tests/test_q007_evidence_check.py`，统一 JSONL 与 `time-evidence.jsonl` 版本摘要绑定契约、管理人净值交叉核验、外部日历与 `ready_for_full_q007_backtest=false` |
 | Q007 多年历史数据离线联验 | `tools/q007_history_diagnostic.py` | `tests/test_q007_history_diagnostic.py`，只读合并分年原件，对照开市日、上市日及跨源成交差异，分别输出五年和压力段的缺口与时间证据。仅用于数据诊断 |
 | Q007 多年分红与份额变更 | [公告核对](tools/q007_action_history.py) | [测试](tests/test_q007_action_history.py)，按公告页码、代码、文档与 F10 逐项对照。撤销单列，保留原始拆分或合并精度 |
 | Q007 本地接收记录 | [一次采集与截止时点重放](tools/q007_observations.py) | [测试](tests/test_q007_observations.py)，核验原件、失败、修订、时序、跨日隔离和外部检查点。接收时刻不替代历史发布时间 |
-| 前瞻副本与手机进度卡一体联验（本地未跟踪） | `tools/check_validation_bundle.py`、`tools/check_strategy_validation_ui.py` | `tests/test_check_validation_bundle.py`，同目录隔离、拒绝 WAL/拼接、1/19/20/40/60/61 日节点与显式本地报告目录 360/390px 手机验收 |
-| 盘初开盘复盘与板块强弱静态报告（本地未跟踪） | `tools/opening_review.py` | `tests/test_opening_review.py`，09:35/09:45/10:00 因果采样、三文件防覆盖合并回放、A 股广度隔离、离线 360px/390px 静态页 |
-| Windows 回归环境与隐私检查归属诊断（本地未跟踪） | `tools/check_regression_env.py` | `tests/test_check_regression_env.py`，独立子进程空值复现、环境错误不记通过、脱敏分类归属 |
+| 前瞻副本与手机进度卡一体联验 | `tools/check_validation_bundle.py`、`tools/check_strategy_validation_ui.py` | `tests/test_check_validation_bundle.py`，同目录隔离、拒绝 WAL/拼接、5/20/40/60/120 日节点、直接打开报告的来源核对与 360/390px 手机验收 |
+| 盘初开盘复盘与板块强弱静态报告 | `tools/opening_review.py` | `tests/test_opening_review.py`，09:35/09:45/10:00 因果采样、三文件防覆盖合并回放、A 股广度隔离、离线 360px/390px 静态页 |
+| Windows 回归环境与隐私检查归属诊断 | `tools/check_regression_env.py` | `tests/test_check_regression_env.py`，独立子进程空值复现、环境错误不记通过、脱敏分类归属 |
 | Q007 独立历史暂存与交易日缺口 | [暂存脚本](tools/q007_history_stage.py) | [暂存测试](tests/test_q007_history_stage.py)，只读历史快照，分开列出日期覆盖、静态字段契约和时点可见性。暂存结果不授权回测 |
 | 闲置现金管理离线敏感性评估（研究态） | `tools/cash_management.py` | `tests/test_cash_management.py`，0% 基线不变、逆回购占款与 T+0 货基摩擦，结果仅写 `data/cash-mgmt-study/` |
 | 统一状态灯与人工成交偏差追踪（离线原型） | `tools/system_health.py`、`tools/execution_deviation.py` | `tests/test_system_health.py`、`tests/test_execution_deviation.py`，交易日历防误报、脱敏聚合与滑点漏单统计 |

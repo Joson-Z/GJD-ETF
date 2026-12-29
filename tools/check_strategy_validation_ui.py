@@ -290,7 +290,8 @@ def prepare_fixtures(work: Path, fixtures_dir: Path) -> dict[str, dict[str, str 
     fixtures_dir.mkdir()
     all_days = sv.build_simulated_ledger(ledger, bench, days=140)["sim_days"]
     meta: dict[str, dict[str, str | int]] = {}
-    targets = [("0d", 0), ("23d", 23), ("60d", 60), ("reviewed", 60), ("140d", 140)]
+    targets = [(f"{n}d", n) for n in (0, 1, 4, 5, 19, 20, 23, 40, 59, 60, 61, 119, 120, 140)]
+    targets.append(("reviewed", 60))
     for name, n in targets:
         out = fixtures_dir / name
         cutoff = "2026-12-25" if n == 0 else all_days[n - 1]
@@ -309,6 +310,31 @@ def prepare_fixtures(work: Path, fixtures_dir: Path) -> dict[str, dict[str, str 
             "common_days": int(prog["verified_common_days"]),
             "cutoff_day": str(prog["data_cutoff_day"]),
         }
+
+    for name in ("frozen", "blocked", "inconsistent"):
+        target = fixtures_dir / name
+        shutil.copytree(fixtures_dir / "23d", target)
+        path = target / "progress.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if name == "inconsistent":
+            doc["milestones"]["engineering_check"]["reached"] = False
+        else:
+            doc["status"] = "frozen_benchmark" if name == "frozen" else "blocked"
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        meta[name] = meta["23d"]
+
+    for name, field, value in (
+        ("index_batch", "batch_id", "cmp-other"),
+        ("report_mode", "mode", "readonly_local"),
+        ("report_source", "source_sha256", "0" * 64),
+        ("report_review", "review_status", "review_completed"),
+    ):
+        target = fixtures_dir / name
+        shutil.copytree(fixtures_dir / "23d", target)
+        path = target / "reports" / ("index.json" if name == "index_batch" else "m020.json")
+        changed = json.loads(path.read_text(encoding="utf-8"))
+        changed[field] = value
+        path.write_text(json.dumps(changed, ensure_ascii=False), encoding="utf-8")
 
     # Legacy / unsupported schema_version fixture
     legacy_dir = fixtures_dir / "legacy"
@@ -436,6 +462,31 @@ def assert_clean(page, label: str):
         assert needle not in txt, f"{label}: leaked sensitive string {needle}"
 
 
+def assert_roadmap(page, days: int, *, reviewed: bool = False) -> None:
+    points = [5, 20, 40, 60] if days <= 60 else [60, 80, 100, 120]
+    rows = page.locator("#sv-card .sv-road li").evaluate_all("""nodes => nodes.map(e => ({
+        day: Number(e.dataset.day), reached: e.dataset.reached === 'true',
+        current: e.getAttribute('aria-current') === 'step', state: e.querySelector('span').textContent,
+        overflow: e.scrollWidth > e.clientWidth
+    }))""")
+    assert [row["day"] for row in rows] == points, (days, rows)
+    upcoming = [n for n in points if n > days]
+    assert [row["day"] for row in rows if row["current"]] == upcoming[:1], (days, rows)
+    for row in rows:
+        n = row["day"]
+        assert row["reached"] == (days >= n) and not row["overflow"], (days, row)
+        if n > days:
+            state = f"剩 {n - days} 日"
+        elif n == 5:
+            state = "已到节点"
+        elif n in (60, 120):
+            state = "已复核" if reviewed and n == 60 else "待复核"
+        else:
+            state = "已出报告"
+        assert row["state"] == state, (days, row, state)
+    assert page.locator("#sv-card .sv-road p").count() == int(days < 20)
+
+
 def run_check(*, shots_dir: Path | None = None, work_dir: Path | None = None) -> dict:
     target_shots = (
         _assert_safe_output_path(Path(shots_dir))
@@ -498,9 +549,22 @@ def _run_ui(work: Path, *, shots_dir: Path = SHOTS_DIR) -> dict:
                 page.close()
             results.append({"case": "default_off_3_viewports", "status": "pass"})
 
-            # 2. Day 0, Day 23, Day 60, Day 140 preview scenarios
+            # 2. Both sides of the engineering, report and review boundaries.
             scenario_specs = [
                 ("0d", ["等待首日结算", "0 日", "0/60", "模拟验收"], ["校验阻断", "状态异常"]),
+                ("1d", ["第 5 日仅做工程核验", "1/60"], ["已出报告"]),
+                ("4d", ["第 5 日仅做工程核验", "剩 1 日"], ["已到节点"]),
+                ("5d", ["已到第 5 日工程核验节点", "0 份"], ["已出报告", "已复核"]),
+                ("19d", ["第 20 日出首份报告", "0 份"], ["已出报告"]),
+                ("20d", ["1 份", "初评", "已出报告"], ["已复核"]),
+                ("40d", ["2 份", "40/60"], ["已复核"]),
+                ("59d", ["2 份", "59/60"], ["首次正式评审待人工复核"]),
+                ("61d", ["3 份", "首次正式评审待人工复核"], ["稳定性评审待人工复核"]),
+                ("119d", ["5 份", "剩 1 日"], ["稳定性评审待人工复核"]),
+                ("120d", ["6 份", "稳定性评审待人工复核"], ["已复核"]),
+                ("frozen", ["基准缺失", "冻结"], ["已到节点"]),
+                ("blocked", ["阻断待查"], ["已到节点"]),
+                ("inconsistent", ["节点与有效共同日无法核对"], ["已到节点"]),
                 ("23d", ["23 日", "23/60", "剩 37 日", "第 40 日", "剩 17 日", "模拟验收", "第20日初评"], ["阻断待查", "口径不一致"]),
                 ("60d", ["60 日", "首次正式评审待人工复核", "第 120 日", "观察榜", "模拟验收"], ["阻断待查", "口径不一致"]),
                 ("reviewed", ["首次评审已复核", "首次正式评审已人工复核", "第 120 日", "观察榜"], ["待人工复核", "待首次评审"]),
@@ -525,6 +589,10 @@ def _run_ui(work: Path, *, shots_dir: Path = SHOTS_DIR) -> dict:
                         assert needle in card_text, f"{sname}@{w} missing '{needle}' in card"
                     for bad in must_not:
                         assert bad not in card_text, f"{sname}@{w} unexpected '{bad}' in card"
+                    if sname in ("frozen", "blocked", "inconsistent"):
+                        assert page.locator("#sv-card .sv-road").count() == 0
+                    else:
+                        assert_roadmap(page, int(meta[sname]["common_days"]), reviewed=sname == "reviewed")
                     if sname == "0d":
                         assert page.locator("#sv-card .alert-err").count() == 0, "0d must not render error box"
                         assert "仍亏损" not in card_text
@@ -536,7 +604,7 @@ def _run_ui(work: Path, *, shots_dir: Path = SHOTS_DIR) -> dict:
                     assert order_ok, f"{sname}@{w}: #sv-slot is not immediately below #pf-slot"
 
                     # Capture compact first-screen card view before expanding
-                    if (w == 360 and sname in ("23d", "60d")) or (w == 390 and sname in ("23d", "60d", "140d")) or (w == 1280 and sname == "140d"):
+                    if (w == 360 and sname in ("5d", "23d", "60d")) or (w == 390 and sname in ("5d", "20d", "23d", "60d", "61d", "120d", "140d", "frozen")) or (w == 1280 and sname == "140d"):
                         page.locator("#sv-card").evaluate("e => e.scrollIntoView({block: 'start'})")
                         screenshots.append(save_shot(page, f"sv-{sname}-{w}.png", shots_dir=shots_dir))
 
@@ -602,6 +670,7 @@ def _run_ui(work: Path, *, shots_dir: Path = SHOTS_DIR) -> dict:
                 ("corrupt", "状态异常", "JSON", True),
                 ("stale", "快照已过期", "过期", False),
                 ("mismatch", "口径不一致", "不一致", False),
+                ("index_batch", "报告待核对", "已隐藏报告入口", False),
             ]
             for ename, badge, detail_needle, allow_console_404 in err_cases:
                 if ename == "mismatch":
@@ -620,6 +689,9 @@ def _run_ui(work: Path, *, shots_dir: Path = SHOTS_DIR) -> dict:
                 page.locator('#sv-card[data-sv-state="error"]').wait_for()
                 txt = page.locator("#sv-card").inner_text()
                 assert badge in txt and detail_needle in txt, f"{ename}: expected {badge}/{detail_needle}, got {txt}"
+                assert page.locator("#sv-card .sv-road").count() == 0, ename
+                if ename == "index_batch":
+                    assert page.locator("#sv-card .sv-rep-link").count() == 0
                 assert "正常积累中" not in txt and "验证积累中" not in txt
                 # Verify existing dashboard stays usable
                 assert "模拟策略排行榜" in page.inner_text("main")
@@ -637,6 +709,29 @@ def _run_ui(work: Path, *, shots_dir: Path = SHOTS_DIR) -> dict:
                     assert not console_errs, f"{ename} console error: {console_errs}"
                 page.close()
                 results.append({"case": f"degrade_{ename}", "status": "pass"})
+
+            # A bookmarked URL must not bypass index or report identity validation.
+            pf_state["payload"] = make_pf_mock(23, str(meta["23d"]["cutoff_day"]))
+            for entry, rid, expected in (
+                ("23d", "m020", "本期表现"),
+                ("23d", "m040", "不在本次验证索引内"),
+                ("index_batch", "m020", "与进度不一致"),
+                ("report_mode", "m020", "报告与索引、批次或来源不一致"),
+                ("report_source", "m020", "报告与索引、批次或来源不一致"),
+                ("report_review", "m020", "报告与索引、批次或来源不一致"),
+            ):
+                page = new_page(browser, viewport={"width": 360, "height": 800}, is_mobile=True, has_touch=True)
+                page.set_default_timeout(6000)
+                page_errs = []
+                page.on("pageerror", lambda e, _pe=page_errs: _pe.append(str(e)))
+                page.goto(f"{base_url}?sv_preview=1&sv_base=./sv-fixtures/{entry}#0/sv-report/{rid}")
+                page.wait_for_function("s => document.querySelector('main').innerText.includes(s)", arg=expected)
+                if expected != "本期表现":
+                    assert "本期表现" not in page.inner_text("main")
+                assert not page_errs, (entry, rid, page_errs)
+                assert_clean(page, f"direct-{entry}-{rid}")
+                page.close()
+                results.append({"case": f"direct_{entry}_{rid}", "status": "pass"})
 
             # 4. XSS escaping verification
             pf_state["payload"] = make_pf_mock(int(meta["23d"]["common_days"]), str(meta["23d"]["cutoff_day"]))
