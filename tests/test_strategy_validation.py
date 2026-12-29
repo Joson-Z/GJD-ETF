@@ -855,8 +855,8 @@ class StrategyValidationTests(unittest.TestCase):
 
         # Q003 conserved cashflow + exact portfolio equity curve:
         # d=0: 50,000 | d=20: 52,000 (+4.00%) | d=25: 57,200 (peak) | d=30: 45,760 (-20.00% MDD) | d=40: 49,400
-        # period [21..40]: -5.00% vs -8.00% = +3.00pp ("仍亏损"), fees=25.00, turnover=5000/52000=9.6%
-        # cum    [1..40]:  -1.20% vs -6.16% = +4.96pp ("仍亏损"), fees=30.00, turnover=6000/50000=12.0%
+        # Window turnover uses gross traded value divided by the equity at that window's start.
+        # Both windows beat their benchmark with a negative return ("仍亏损").
         def _q003_total(d_idx: int) -> float:
             if d_idx == 0:
                 return 50_000.0
@@ -1131,6 +1131,73 @@ class StrategyValidationTests(unittest.TestCase):
         ri = sv.run_validation(li, self.tmp / "o_ti", batch_id=BATCH_ID, benchmark_closes=bench, as_of_day=settled[4])
         self.assertEqual(ri["progress"]["status"], "blocked")
         self.assertTrue(any(b["code"] == "missing_market_snapshot" for b in ri["progress"]["blockers"]))
+
+    def test_freeze_drift_and_cross_day_snapshot(self):
+        ledger, _, days = self._build_140d_sim_inputs()
+        mutations = [
+            ("UPDATE forward_batches SET min_days=1 WHERE batch_id=?", (BATCH_ID,)),
+            ("UPDATE forward_batches SET rules_json=json_set(rules_json,'$[0].role','unknown') "
+             "WHERE batch_id=?", (BATCH_ID,)),
+            ("UPDATE forward_batches SET rules_json=json_set(rules_json,'$[0].protocol_sha256','') "
+             "WHERE batch_id=?", (BATCH_ID,)),
+            ("UPDATE forward_states SET equity=equity-1 WHERE as_of_day=?", (BASELINE,)),
+            ("UPDATE forward_reconciliations SET snapshot_id=? WHERE due_day=?",
+             ("sim-snap-" + days[-1], days[0])),
+        ]
+        for sql, args in mutations:
+            with self.subTest(sql=sql), closing(sqlite3.connect(ledger)) as db:
+                db.execute(sql, args)
+                batch = sv._load_batch_row(db, BATCH_ID)
+                result = sv.inspect_ledger_integrity(db, batch, as_of_day=days[19])
+                self.assertTrue(result["blockers"])
+                self.assertEqual(result["verified_common_days"], 0)
+                db.rollback()
+
+    def test_review_requires_benchmark_and_same_inputs(self):
+        ledger, bench, days = self._build_140d_sim_inputs()
+        out = self.tmp / "reviews"
+        def run(**kwargs):
+            sv.run_validation(ledger, out, as_of_day=days[59], **kwargs)
+            return json.loads((out / "reports/m060.json").read_text("utf-8"))
+
+        with self.assertRaises(ValueError):
+            run(benchmark_cache=bench, mode="readonly_local")
+        missing = run(benchmark_closes={}, review_completed_milestones=[60])
+        self.assertEqual(missing["status"], "report_pending")
+        self.assertEqual(missing["review_status"], "pending_human_review")
+        approved = run(benchmark_cache=bench, review_completed_milestones=[60])
+        self.assertEqual(approved["review_status"], "review_completed")
+        self.assertEqual(approved["special_review"]["review_status"], "review_completed")
+        self.assertEqual(run(benchmark_cache=bench), approved)
+        progress = json.loads((out / "progress.json").read_text("utf-8"))
+        self.assertEqual(progress["milestones"]["formal_review_60"]["review_status"], "review_completed")
+        cache = json.loads(bench.read_text("utf-8"))
+        cache["closes"][days[30]] += 1
+        bench.write_text(json.dumps(cache), encoding="utf-8")
+        self.assertEqual(run(benchmark_cache=bench)["review_status"], "pending_human_review")
+
+    def test_recheck_both_windows_and_repair_damaged_pair(self):
+        from tools.validation_milestones import compare
+        ledger, bench, days = self._build_140d_sim_inputs()
+        out = self.tmp / "check"
+        def run():
+            return sv.run_validation(ledger, out, as_of_day=days[60], benchmark_cache=bench)
+        run()
+        verify = lambda: compare(ledger, bench, days[60], out, demo=True)
+        result = verify()
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(result["comparisons"], 3 * 2 * 5 * 7)
+        path = out / "reports/m020.json"
+        md = out / "reports/m040.md"
+        report = json.loads(path.read_text("utf-8"))
+        report["period_window"]["strategies"][0]["net_return_pct"] += 1
+        path.write_text(json.dumps(report), encoding="utf-8")
+        md.write_text("", encoding="utf-8")
+        self.assertFalse(verify()["matched"])
+        self.assertEqual(run()["written_reports"], [20, 40])
+        self.assertTrue(md.read_text("utf-8").strip())
+        self.assertTrue(verify()["matched"])
+        self.assertEqual(run()["written_reports"], [])
 
     def test_12_simulated_140d_passes_original_paper_forward_verifier(self) -> None:
         ledger, _bench, sim_days = self._build_140d_sim_inputs()

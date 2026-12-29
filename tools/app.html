@@ -981,7 +981,8 @@ function renderStrategyValidation(){
  const nr=ms.next_report||{},nv=ms.next_review||{};
  const entries=svState.index&&Array.isArray(svState.index.entries)?svState.index.entries:[];
  const latestRep=p.latest_report||(entries.length?entries[entries.length-1]:null);
- const badgeLabel=mismatch?'口径不一致':isStale?'快照已过期':isBlocked?'阻断待查':isFrozen?'基准缺失·已冻结':isWaiting?'等待首日结算':r120.reached?'待稳定性复核':r60.reached?'待首次评审':(p.status_label||SV_STATUS_MAP[p.status]||'验证积累中');
+ const reviewBadge=r120.reached?(r120.review_status==='review_completed'?'稳定性已复核':'待稳定性复核'):r60.reached?(r60.review_status==='review_completed'?'首次评审已复核':'待首次评审'):'';
+ const badgeLabel=mismatch?'口径不一致':isStale?'快照已过期':isBlocked?'阻断待查':isFrozen?'基准缺失·已冻结':isWaiting?'等待首日结算':(reviewBadge||p.status_label||SV_STATUS_MAP[p.status]||'验证积累中');
  const pillCls=isAbnormal?'pill err':(isFrozen||r60.reached||r120.reached)?'pill warn':isWaiting?'pill muted':'pill';
  const headerHtml='<h2>策略验证进度 <span class="'+pillCls+'">'+svEsc(badgeLabel)+'</span></h2>';
  const simHtml=svSimBanner(p.mode,p.mode_label);
@@ -1033,9 +1034,9 @@ function renderStrategyValidation(){
  }else if(isWaiting){
   noticeHtml+='<div class="alert-warn">首日计划已就绪（'+svEsc(p.first_planned_day||'—')+'），等待首日完成结算后计入第 1 个有效共同交易日；当前不报错、不展示虚假收益。</div>';
  }else if(r120.reached){
-  noticeHtml+='<div class="alert-warn"><b>稳定性评审待人工复核</b>：已达第 120 日观察门槛，绝不标为自动通过；继续每 20 日生成阶段报告，满一年长期复核按实际周年日计算。'+(fy.note?'（'+svEsc(fy.note)+'）':'')+'</div>';
+  noticeHtml+='<div class="alert-warn"><b>稳定性评审'+(r120.review_status==='review_completed'?'已人工复核':'待人工复核')+'</b>。已达第 120 日观察门槛，仍需核对关键事件。继续每 20 日生成阶段报告，满一年按实际周年日复核。'+(fy.note?'（'+svEsc(fy.note)+'）':'')+'</div>';
  }else if(r60.reached){
-  noticeHtml+='<div class="alert-warn"><b>首次正式评审待人工复核</b>：第 60 日报告可查，当前仍为观察榜，不宣布胜者、不推荐实盘。下一重要节点为第 120 日稳定性评审。</div>';
+  noticeHtml+='<div class="alert-warn"><b>首次正式评审'+(r60.review_status==='review_completed'?'已人工复核':'待人工复核')+'</b>。第 60 日报告'+(r60.report_available?'可查':'待补')+'，当前仍为观察榜。下一重要节点为第 120 日稳定性评审。</div>';
  }else if(ms.prompt){
   noticeHtml+='<small class="sv-wrap">'+svEsc(ms.prompt)+'</small>';
  }
@@ -1118,7 +1119,7 @@ function svSpecialReviewCard(sr){
   '<small>'+svEsc(svShortId(c.strategy_id))+' 最大贡献 '+svEsc(c.top_etf_code||'—')+'（'+svNum(c.top_etf_contribution_pct,'%')+'） · '+(c.evidence_sufficient?'证据齐备':'证据不足')+'</small>'
  ).join(''):'';
  const checks=Array.isArray(sr.checklist)?sr.checklist.map(t=>'<small>□ '+svEsc(t)+'</small>').join(''):'';
- return card(svEsc(sr.title||'阶段专项评审')+' <span class="pill warn">待人工复核 · 不自动通过</span>',
+ return card(svEsc(sr.title||'阶段专项评审')+' <span class="pill warn">'+(sr.review_status==='review_completed'?'已人工复核':'待人工复核')+' · 不自动通过</span>',
   '<small>'+svEsc(sr.board_label||'观察榜（不宣布胜者，不推荐实盘）')+'</small>'+
   (fc?'<h3>重点观察对照</h3>'+fc:'')+
   (stages?'<h3>各阶段收益对照</h3>'+stages:'')+
@@ -1151,7 +1152,7 @@ function renderSvReportView(){
   (r.auto_pass===false?'<small>提示：本报告不自动通过，不自动淘汰策略，不推荐实盘切换。</small>':''));
  const gaps=Array.isArray(r.evidence_gaps)&&r.evidence_gaps.length?r.evidence_gaps.map(g=>'<small>· '+svEsc(g)+'</small>').join(''):'<small>无待补证据缺口。</small>';
  const blks=Array.isArray(r.blockers)&&r.blockers.length?r.blockers.map(b=>'<small>· '+svEsc((b.day?b.day+' ':'')+(b.code?b.code+': ':'')+(b.reason||''))+'</small>').join(''):'<small>无阻断异常。</small>';
- const revs=Array.isArray(r.revision_history)&&r.revision_history.length?r.revision_history.map(v=>'<small>· '+svEsc(v.revised_at||v.generated_at||'')+' '+svEsc(v.reason||'历史修订留痕')+'</small>').join(''):'<small>无历史修订。</small>';
+ const revs=Array.isArray(r.revision_history)&&r.revision_history.length?r.revision_history.map(v=>'<small>· '+svEsc(v.archived_at||v.revised_at||v.previous_generated_at||v.generated_at||'')+' '+svEsc(v.diff_note||v.reason||'历史修订留痕')+'</small>').join(''):'<small>无历史修订。</small>';
  const xc=r.leaderboard_cross_check;
  const xcHtml=xc?'<small>原排行榜对账：'+(xc.matched?'一致':'存在差异')+'（累计 '+svEsc(xc.cumulative_window||'')+' / 本期 '+svEsc(xc.period_window||'')+'）</small>':'';
  const audit=card('缺口、阻断与修订留痕','<h3>待补证据</h3>'+gaps+'<h3>阻断异常</h3>'+blks+'<h3>修订记录</h3>'+revs+xcHtml);

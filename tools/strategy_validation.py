@@ -53,7 +53,7 @@ from tools.paper_forward_leaderboard import (
     build_batch_leaderboard,
     compute_portfolio_max_drawdown_pct,
 )
-from tools.paper_forward_strategies import evaluate_strategy_completion
+from tools.paper_forward_strategies import evaluate_strategy_completion, extension_protocol_bundle
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT_ROOT = ROOT / "data" / "strategy-validation-local"
@@ -317,6 +317,7 @@ def compute_milestone_plan(
     *,
     full_year_info: Mapping[str, object] | None = None,
     generated_milestones: Sequence[int] = (),
+    completed_reviews: Sequence[int] = (),
     benchmark_available: bool = True,
     plan_ready_first_day: bool = False,
 ) -> dict[str, object]:
@@ -330,6 +331,12 @@ def compute_milestone_plan(
     next_report_rem = next_report_day - common_days
 
     gen_set = set(int(x) for x in generated_milestones)
+    reviewed = gen_set.intersection(completed_reviews)
+
+    def review_status(node: int) -> str:
+        if common_days < node:
+            return "not_reached"
+        return "review_completed" if node in reviewed else "pending_human_review"
     pending_reports = [m for m in due_reports if m not in gen_set]
 
     # Formal / major review schedule (separate from 20-day periodic reports!)
@@ -381,7 +388,8 @@ def compute_milestone_plan(
     elif common_days < STABILITY_REVIEW_DAY:
         prompt = (
             f"第 {FORMAL_REVIEW_DAY} 日报告{'可查' if FORMAL_REVIEW_DAY in gen_set else '待补'}，"
-            f"首次正式评审待人工复核。下一重要节点为第 {STABILITY_REVIEW_DAY} 日（剩 {STABILITY_REVIEW_DAY - common_days} 日），仍显示观察榜。"
+            f"首次正式评审{'已人工复核' if FORMAL_REVIEW_DAY in reviewed else '待人工复核'}。"
+            f"下一重要节点为第 {STABILITY_REVIEW_DAY} 日（剩 {STABILITY_REVIEW_DAY - common_days} 日），仍显示观察榜。"
         )
     else:
         fy_txt = (
@@ -390,7 +398,8 @@ def compute_milestone_plan(
             else ("已达满一年长期复核节点，待人工复核" if fy_reached else "满一年节点待日历覆盖")
         )
         prompt = (
-            f"已达第 {STABILITY_REVIEW_DAY} 日观察门槛，稳定性评审待人工复核（不自动通过）。"
+            f"已达第 {STABILITY_REVIEW_DAY} 日观察门槛，稳定性评审"
+            f"{'已人工复核' if STABILITY_REVIEW_DAY in reviewed else '待人工复核'}（不自动通过）。"
             f"继续每 {REPORT_INTERVAL_DAYS} 日报告（下一份第 {next_report_day} 日，剩 {next_report_rem} 日），{fy_txt}。"
         )
 
@@ -417,7 +426,7 @@ def compute_milestone_plan(
             "reached": r60_reached,
             "remaining_days": max(0, FORMAL_REVIEW_DAY - common_days),
             "report_available": FORMAL_REVIEW_DAY in gen_set,
-            "review_status": "pending_human_review" if r60_reached else "not_reached",
+            "review_status": review_status(FORMAL_REVIEW_DAY),
             "auto_pass": False,
         },
         "stability_review_120": {
@@ -425,7 +434,7 @@ def compute_milestone_plan(
             "reached": r120_reached,
             "remaining_days": max(0, STABILITY_REVIEW_DAY - common_days),
             "report_available": STABILITY_REVIEW_DAY in gen_set,
-            "review_status": "pending_human_review" if r120_reached else "not_reached",
+            "review_status": review_status(STABILITY_REVIEW_DAY),
             "auto_pass": False,
         },
         "full_year": {
@@ -818,18 +827,33 @@ def inspect_ledger_integrity(
     blockers: list[dict[str, object]] = []
 
     # Target cmp-20261228 manifest verification
-    if verify_target_manifest and batch_id == TARGET_BATCH_ID:
-        actual_rules_sig = sorted((str(r["strategy_id"]), int(r["rule_version"])) for r in rules_raw)
-        target_rules_sig = sorted((sid, ver) for sid, ver, _role, _label in TARGET_PARTICIPANTS)
-        if actual_rules_sig != target_rules_sig:
+    target = verify_target_manifest and batch_id == TARGET_BATCH_ID
+    simulated = _is_simulated_ledger(db)
+    roles = {rule.strategy_id: rule.role for rule in manifest.rules}
+    if target:
+        actual_rules_sig = sorted((r.strategy_id, r.rule_version, r.role) for r in manifest.rules)
+        target_rules_sig = sorted((sid, ver, role) for sid, ver, role, _label in TARGET_PARTICIPANTS)
+        if (actual_rules_sig != target_rules_sig or is_legacy or manifest.seed_cash != 10_000
+                or manifest.min_days != 120 or any(
+                    not r.protocol_sha256.strip() or r.end_day is not None
+                    or r.start_day not in (TARGET_FIRST_PLANNED_DAY, TARGET_BASELINE_DAY)
+                    for r in manifest.rules)):
             blockers.append(
                 {
                     "code": "manifest_mismatch",
-                    "reason": f"批次 {batch_id} 策略/版本清单与冻结基线不符: actual={actual_rules_sig}",
+                    "reason": f"批次 {batch_id} 的角色、版本、资金、协议或观察期限与冻结清单不符",
                     "day": started_day,
                     "keys": [],
                 }
             )
+        if not simulated:
+            core = pf.full_protocol_bundle()["protocol_sha256"]
+            live = {sid: core for sid, *_ in pf.FROZEN_RULES}
+            ext = extension_protocol_bundle()["protocol_sha256"]
+            live.update({sid: ext for sid, *_ in pf.EXTENSION_RULES})
+            if pf._check_batch_rules_against_live(manifest, live):
+                blockers.append({"code": "manifest_mismatch", "reason": "台账与本地冻结协议不符",
+                                 "day": started_day, "keys": []})
         if started_day != TARGET_BASELINE_DAY:
             blockers.append(
                 {
@@ -926,6 +950,15 @@ def inspect_ledger_integrity(
         if sid_s not in expected_ver_by_sid or expected_ver_by_sid[sid_s] != ver_i:
             version_mismatches.append(f"state:{batch_id}|{d_s}|{sid_s}|v{ver_i}|{code_s}")
             bad_days_hard.add(d_s)
+        if target and (str(_role) != roles.get(sid_s) or code_s not in codes):
+            reconcile_conflicts.append(f"state_identity:{d_s}|{sid_s}|{code_s}")
+            bad_days_hard.add(d_s)
+        if target and d_s == started_day and (
+            float(eq) != manifest.seed_cash or _ad != 0 or tc != 0 or tf != 0
+            or (not simulated and (float(cash) != manifest.seed_cash or csh != 0))
+        ):
+            reconcile_conflicts.append(f"baseline_mismatch:{d_s}|{sid_s}|{code_s}")
+            bad_days_hard.add(d_s)
         if float(cash) < -1e-4 or int(csh) < 0:
             reconcile_conflicts.append(f"negative_balance:{d_s}|{sid_s}|{code_s}")
             bad_days_hard.add(d_s)
@@ -998,10 +1031,12 @@ def inspect_ledger_integrity(
     # Check forward_reconciliations (blocked conflicts + referenced snapshot existence) <= as_of_day
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     has_snap_table = "forward_market_snapshots" in tables
-    known_snapshots: set[str] = set()
+    known_snapshots: dict[str, str] = {}
     if has_snap_table:
         known_snapshots = {
-            str(r[0]) for r in db.execute("SELECT snapshot_id FROM forward_market_snapshots").fetchall()
+            str(key): str(day) for key, day in db.execute(
+                "SELECT snapshot_id,as_of_day FROM forward_market_snapshots WHERE as_of_day<=?", (as_of_day,)
+            )
         }
     if "forward_reconciliations" in tables:
         rec_rows = db.execute(
@@ -1018,7 +1053,7 @@ def inspect_ledger_integrity(
                 )
                 bad_days_hard.add(r_day_s)
             snap_s = str(r_snap or "").strip()
-            if snap_s and (not has_snap_table or snap_s not in known_snapshots):
+            if snap_s and known_snapshots.get(snap_s) != r_day_s:
                 missing_snapshots.append(f"{r_day_s}|{snap_s}")
                 bad_days_hard.add(r_day_s)
 
@@ -1070,7 +1105,7 @@ def inspect_ledger_integrity(
         blockers.append(
             {
                 "code": "missing_market_snapshot",
-                "reason": f"对账记录引用的市场快照缺失（共 {len(missing_snapshots)} 条）",
+                "reason": f"对账记录引用的市场快照缺失或日期错配（共 {len(missing_snapshots)} 条）",
                 "day": as_of_day,
                 "keys": missing_snapshots[:25],
             }
@@ -1080,7 +1115,9 @@ def inspect_ledger_integrity(
     # indexed cutoff-isolated in-memory DB (<= as_of_day) — identical checks, faster, zero leakage!
     contiguous_days: list[str] = []
     first_gap_blocker: dict[str, object] | None = None
-    if calendar_ok and not missing_baseline:
+    baseline_ok = (calendar_ok and not missing_baseline and started_day not in bad_days_hard
+                   and not any(b["code"] == "manifest_mismatch" for b in blockers))
+    if baseline_ok:
         with closing(_build_isolated_cutoff_db(db, batch_row, as_of_day)) as ver_db:
             prev_day = started_day
             for day in expected_sessions:
@@ -1164,7 +1201,7 @@ def inspect_ledger_integrity(
 
     # Day-0 plan readiness check: ONLY True if ALL first-day plans pass original paper_forward._inspect_day_plans!
     plan_ready_first_day = False
-    if calendar_ok and first_planned_day and not missing_baseline:
+    if baseline_ok and first_planned_day:
         exp_p1 = manifest.expected_keys_for_day(first_planned_day)
         p1_by_key, p1_missing, p1_extra, p1_issues = pf._inspect_day_plans(
             db, manifest, first_planned_day, started_day, exp_p1, protocols
@@ -1323,6 +1360,7 @@ def _compute_cutoff_source_sha256(
         "event_rule_id": EVENT_GROUPING_RULE["id"],
         "regime_rule_id": REGIME_CLASSIFICATION_RULE["id"],
         "batch_id": batch_row["batch_id"],
+        "manifest": {k: batch_row[k] for k in ("rules", "codes", "started_day", "seed_cash", "min_days")},
         "cutoff_day": cutoff_day,
         "states": [list(r) for r in states],
         "settlements": [list(r) for r in settles],
@@ -1915,6 +1953,18 @@ def _strip_volatile(payload: Mapping[str, object], volatile_keys: Sequence[str])
     return {k: v for k, v in payload.items() if k not in volatile_keys}
 
 
+def _report_digest(report: Mapping[str, object]) -> str:
+    # Whole-file hashes can change when later days arrive. Bind the review to the cutoff.
+    return _canonical_sha256(_strip_volatile(report, ("report_digest", "source_files", "generated_at")))
+
+
+def _markdown_matches(path: Path, report: Mapping[str, object]) -> bool:
+    try:
+        return path.read_text(encoding="utf-8") == _render_report_markdown(report)
+    except (OSError, UnicodeError, KeyError, TypeError, ValueError):
+        return False
+
+
 # =============================================================================
 # Core Orchestrator: run_validation()
 # =============================================================================
@@ -1950,7 +2000,10 @@ def run_validation(
     review_done_set = {int(x) for x in review_completed_milestones}
 
     with closing(_open_ledger_ro(ledger_p)) as db:
+        db.execute("BEGIN")
         is_sim = _is_simulated_ledger(db)
+        if is_sim and mode == "readonly_local":
+            raise ValueError("模拟台账只能标为模拟验收")
         eff_mode = mode or ("simulated" if is_sim else "readonly_local")
         eff_mode_label = SIMULATED_LABEL if eff_mode == "simulated" else READONLY_LOCAL_LABEL
 
@@ -1986,11 +2039,8 @@ def run_validation(
         # Load existing report index for preservation & idempotency
         index_path = reports_dir / "index.json"
         existing_index = _load_existing_json(index_path)
-        existing_entries_by_m: dict[int, dict[str, object]] = {}
-        if existing_index and isinstance(existing_index.get("entries"), list):
-            for ent in existing_index["entries"]:
-                if isinstance(ent, dict) and isinstance(ent.get("milestone_day"), int):
-                    existing_entries_by_m[int(ent["milestone_day"])] = ent
+        if existing_index and (existing_index.get("mode") != eff_mode or existing_index.get("batch_id") != batch_id):
+            raise ValueError("不同批次或模拟与只读结果必须使用独立目录")
 
         # Check every due 20-day milestone (20, 40, 60, 80, 100, 120, 140, ...)
         due_milestones = list(range(REPORT_INTERVAL_DAYS, common_days + 1, REPORT_INTERVAL_DAYS))
@@ -2013,21 +2063,20 @@ def run_validation(
                 m_source_sha = _compute_cutoff_source_sha256(iso_db, batch_row, cutoff_day, bench_le_m)
                 old_rep = _load_existing_json(m_json_path)
 
-                # Idempotency check: identical (batch_id, eval_rule_version, milestone_day, source_sha256)
-                # AND both JSON and MD files exist and valid -> SKIP rewriting completely!
-                if (
+                unchanged = (
                     old_rep is not None
-                    and m_md_path.is_file()
+                    and old_rep.get("report_digest") == _report_digest(old_rep)
+                    and old_rep.get("mode") == eff_mode
                     and old_rep.get("batch_id") == batch_id
                     and old_rep.get("eval_rule_version") == EVAL_RULE_VERSION
                     and old_rep.get("milestone_day") == m_day
                     and old_rep.get("source_sha256") == m_source_sha
-                    and old_rep.get("review_status") == (
-                        "review_completed"
-                        if m_day in review_done_set
-                        else ("pending_human_review" if m_day in (FORMAL_REVIEW_DAY, STABILITY_REVIEW_DAY) else "not_required")
-                    )
-                ):
+                )
+                already_reviewed = bool(unchanged and old_rep and old_rep.get("review_status") == "review_completed")
+                can_review = (started_day in bench_le_m and all(d in bench_le_m for d in contiguous_days[:m_day]))
+                reviewed = can_review and (already_reviewed or m_day in review_done_set)
+                if (unchanged and old_rep and reviewed == already_reviewed
+                        and _markdown_matches(m_md_path, old_rep)):
                     reports_by_day[m_day] = old_rep
                     new_entries.append(_build_index_entry(old_rep, m_day))
                     skipped_reports.append(m_day)
@@ -2086,7 +2135,7 @@ def run_validation(
                     }
                 )
 
-            if m_day in review_done_set:
+            if bench_ok_m and reviewed:
                 rep_status = "review_completed"
                 rev_status = "review_completed"
             elif not bench_ok_m:
@@ -2100,6 +2149,8 @@ def run_validation(
             special_review = _build_special_review(
                 m_day, cum_win, reports_by_day, current_period_window=per_win
             )
+            if special_review is not None:
+                special_review["review_status"] = rev_status
             evidence_gaps = sorted(
                 {
                     f"{s['label']}: {g}"
@@ -2182,6 +2233,7 @@ def run_validation(
             elif old_rep is not None and isinstance(old_rep.get("revision_history"), list):
                 report["revision_history"] = list(old_rep["revision_history"])
 
+            report["report_digest"] = _report_digest(report)
             # Atomic write per report (JSON then MD)
             atomic_write_json(m_json_path, report)
             atomic_write_text(m_md_path, _render_report_markdown(report))
@@ -2262,7 +2314,8 @@ def run_validation(
         milestones = compute_milestone_plan(
             common_days,
             full_year_info=fy_info,
-            generated_milestones=[int(e["milestone_day"]) for e in new_entries],
+            generated_milestones=[int(e["milestone_day"]) for e in new_entries if e["status"] != "report_pending"],
+            completed_reviews=[int(e["milestone_day"]) for e in new_entries if e["review_status"] == "review_completed"],
             benchmark_available=(bench_ok_all or common_days == 0),
             plan_ready_first_day=bool(audit["plan_ready_first_day"]),
         )
@@ -2650,6 +2703,7 @@ def build_simulated_ledger(
                     shares = int(st["shares"])
                     price = etf_closes[code][day]
                     prev_p = etf_closes[code][prev_day]
+                    prev_eq = round(cash + shares * prev_p, 6)
                     bar_open = round(prev_p, 3)
                     bar_close = round(price, 3)
                     bar_high = round(max(bar_open, bar_close) * 1.01, 3)
@@ -2658,6 +2712,7 @@ def build_simulated_ledger(
                     fills: list[dict[str, object]] = []
                     cross_ev = ""
                     summary = "持有观望"
+                    force_unfilled = False
 
                     # Deterministic synthetic signals ensuring realistic zero-trade days,
                     # correlated shock events, unfilled orders, MA40 crosses, Q004 cycles/crashes, Q005 switches.
@@ -2673,20 +2728,9 @@ def build_simulated_ledger(
                                 if qty > 0:
                                     orders = [{"action": "open_buy", "budget_yuan": round(cash, 2), "shares": qty, "reason": "周频调仓买入"}]
                                     summary = "周频调仓入选买入"
-                                    fee = round(max(0.10, qty * bar_close * 0.0001), 2)
-                                    if qty * bar_close + fee <= cash:
-                                        cash -= qty * bar_close + fee
-                                        shares += qty
-                                        st["q005_chg"] = int(st["q005_chg"]) + 1
-                                        fills.append({"side": "buy", "shares": qty, "price": bar_close, "fee": fee, "pnl": 0.0, "note": "周频调仓买入"})
                             elif not want_hold and shares > 0:
                                 orders = [{"action": "open_sell", "shares": shares, "reason": "周频调仓落选卖出"}]
                                 summary = "周频调仓落选卖出"
-                                fee = round(max(0.10, shares * bar_close * 0.0001), 2)
-                                cash += shares * bar_close - fee
-                                fills.append({"side": "sell", "shares": shares, "price": bar_close, "fee": fee, "pnl": 0.0, "note": "周频调仓落选卖出"})
-                                shares = 0
-                                st["q005_chg"] = int(st["q005_chg"]) + 1
                             else:
                                 orders = [{"action": "hold_position" if shares > 0 else "hold_flat", "shares": shares, "reason": "调仓留榜/未入选"}]
                                 summary = "调仓留榜" if shares > 0 else "调仓未入选"
@@ -2697,33 +2741,19 @@ def build_simulated_ledger(
                         if d_idx in (39, 46, 53) and code in ("512480", "515980", "588170"):
                             # Sharp-dip reserve buy on day after correlated shock (prev_day == sd 38, 45, 52)
                             qty = int((10000.0 * 0.20) // (prev_p * 100)) * 100
-                            if qty > 0 and cash >= qty * bar_close + 0.10:
+                            if qty > 0 and cash >= qty * prev_p + 0.10:
                                 orders = [{"action": "limit_buy", "price": prev_p, "shares": qty, "reason": "D型急跌备用加仓"}]
                                 summary = "D型急跌备用加仓"
-                                fee = round(max(0.10, qty * bar_close * 0.0001), 2)
-                                cash -= qty * bar_close + fee
-                                shares += qty
-                                st["q004_crash"] = int(st["q004_crash"]) + 1
-                                fills.append({"side": "buy", "shares": qty, "price": bar_close, "fee": fee, "pnl": 0.0, "note": "急跌备用加仓"})
                         elif d_idx in (22, 34, 68) and shares == 0:
                             qty = int((10000.0 * 0.20) // (prev_p * 100)) * 100
-                            if qty > 0 and cash >= qty * bar_close + 0.10:
+                            if qty > 0 and cash >= qty * prev_p + 0.10:
                                 orders = [{"action": "limit_buy", "price": prev_p, "shares": qty, "reason": "D型常规档低吸"}]
                                 summary = "D型常规档低吸"
                                 # Simulate occasional unfilled limit order on day 22 for 562500
-                                if not (d_idx == 22 and code == "562500"):
-                                    fee = round(max(0.10, qty * bar_close * 0.0001), 2)
-                                    cash -= qty * bar_close + fee
-                                    shares += qty
-                                    fills.append({"side": "buy", "shares": qty, "price": bar_close, "fee": fee, "pnl": 0.0, "note": "常规档低吸"})
+                                force_unfilled = d_idx == 22 and code == "562500"
                         elif d_idx in (88, 118) and shares > 0:
                             orders = [{"action": "limit_sell", "price": prev_p, "shares": shares, "reason": "D型止盈+5.5%全平"}]
                             summary = "D型止盈全平"
-                            fee = round(max(0.10, shares * bar_close * 0.0001), 2)
-                            cash += shares * bar_close - fee
-                            fills.append({"side": "sell", "shares": shares, "price": bar_close, "fee": fee, "pnl": 0.0, "note": "止盈全平"})
-                            shares = 0
-                            st["q004_cycles"] = int(st["q004_cycles"]) + 1
                         else:
                             orders = [{"action": "hold_position" if shares > 0 else "hold_flat", "shares": shares, "reason": "等待分档或止盈"}]
                     else:
@@ -2731,21 +2761,14 @@ def build_simulated_ledger(
                         ratio = target_ratio_map[sid]
                         if d_idx in (8, 72) and shares == 0:
                             qty = int((cash * ratio) // (prev_p * 100)) * 100
-                            if qty > 0 and cash >= qty * bar_close + 0.10:
+                            if qty > 0 and cash >= qty * prev_p + 0.10:
                                 orders = [{"action": "open_buy", "budget_yuan": round(cash * ratio, 2), "shares": qty, "reason": "MA40上穿建仓"}]
                                 summary = "MA40上穿建仓"
-                                if not (d_idx == 8 and sid == "Q001_TREND_CAP_SHIELD" and code == "562500"):
-                                    fee = round(max(0.10, qty * bar_close * 0.0001), 2)
-                                    cash -= qty * bar_close + fee
-                                    shares += qty
-                                    fills.append({"side": "buy", "shares": qty, "price": bar_close, "fee": fee, "pnl": 0.0, "note": "MA40上穿建仓"})
+                                # Keep one unfilled opening order in the synthetic fixture.
+                                force_unfilled = d_idx == 8 and sid == "Q001_TREND_CAP_SHIELD" and code == "562500"
                         elif d_idx in (38, 112) and shares > 0:
                             orders = [{"action": "open_sell", "shares": shares, "reason": "MA40下穿退出"}]
                             summary = "MA40下穿退出"
-                            fee = round(max(0.10, shares * bar_close * 0.0001), 2)
-                            cash += shares * bar_close - fee
-                            fills.append({"side": "sell", "shares": shares, "price": bar_close, "fee": fee, "pnl": 0.0, "note": "MA40下穿退出"})
-                            shares = 0
                         else:
                             orders = [{"action": "hold_position" if shares > 0 else "hold_flat", "shares": shares, "reason": "趋势持有/观望"}]
 
@@ -2759,10 +2782,41 @@ def build_simulated_ledger(
                     if not orders:
                         orders = [{"action": "hold_position" if shares > 0 else "hold_flat", "shares": shares, "reason": "观望"}]
 
+                    # Synthetic fills only. Decide orders before inspecting the target bar.
+                    # Opening orders trade at open. Limits require a touch and allow an improved open.
+                    for order in orders:
+                        action = str(order["action"])
+                        if force_unfilled or action not in ("open_buy", "open_sell", "limit_buy", "limit_sell"):
+                            continue
+                        qty = int(order["shares"])
+                        buy = action.endswith("_buy")
+                        fill_price = bar_open
+                        if action.startswith("limit_"):
+                            limit = float(order["price"])
+                            if (buy and bar_low > limit) or (not buy and bar_high < limit):
+                                continue
+                            fill_price = min(bar_open, limit) if buy else max(bar_open, limit)
+                        notional = qty * fill_price
+                        fee = round(max(0.10, notional * 0.0001), 2)
+                        if (buy and notional + fee > cash) or (not buy and qty > shares):
+                            continue
+                        cash += (-notional if buy else notional) - fee
+                        shares += qty if buy else -qty
+                        fills.append({"side": "buy" if buy else "sell", "shares": qty, "price": fill_price,
+                                      "fee": fee, "pnl": 0.0, "note": order["reason"]})
+                        if sid == "Q005_MOMENTUM_ROTATION":
+                            st["q005_chg"] = int(st["q005_chg"]) + 1
+                        elif sid == "Q004_LEFT_D_BATCH":
+                            if not buy and shares == 0:
+                                st["q004_cycles"] = int(st["q004_cycles"]) + 1
+                            elif buy and d_idx in (39, 46, 53):
+                                st["q004_crash"] = int(st["q004_crash"]) + 1
+
                     day_fills_total += len(fills)
                     day_fees = round(sum(float(f["fee"]) for f in fills), 2)
                     cash_r = round(cash, 6)
                     end_eq = round(cash_r + shares * bar_close, 6)
+                    day_ret = round((end_eq / prev_eq - 1.0) * 100.0, 2) if prev_eq > 0 else 0.0
                     peak_eq = max(float(st["peak_eq"]), end_eq)
                     dd_pct = (end_eq / peak_eq - 1.0) * 100.0 if peak_eq > 0 else 0.0
                     max_dd = min(float(st["max_dd"]), dd_pct)
@@ -2817,7 +2871,7 @@ def build_simulated_ledger(
                             sk, prev_day, day, sid, ver, code, "sim-proto",
                             bar_open, bar_high, bar_low, bar_close,
                             5e9, json.dumps(fills, ensure_ascii=False), len(fills), day_fees,
-                            end_eq, round((end_eq / 10000.0 - 1.0) * 100.0, 2), cross_ev, f"{day}T21:10:00+08:00",
+                            end_eq, day_ret, cross_ev, f"{day}T21:10:00+08:00",
                         ),
                     )
                     db.execute(

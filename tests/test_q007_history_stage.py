@@ -61,6 +61,36 @@ class Q007HistoryStageTests(unittest.TestCase):
             stage.build_stage(self.source, self.output)
         self.assertEqual(report, stage.build_stage(self.source, self.output.with_name("second")))
 
+    def test_short_reference_cannot_hide_missing_frozen_period(self):
+        days = stage.open_sessions_between("2025-12-25", "2026-12-25")
+        self.assertEqual(len(days), 242)
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.executemany("INSERT INTO daily VALUES(?,?,1,2,1,2,10)",
+                           [(symbol, d) for d in days[:60] for symbol in ("sh000300", "sh510300")])
+        report = stage.build_stage(self.source, self.output)
+        stress = report["calendar_diagnostics"]["stress"]
+        self.assertEqual(stress["expected_sessions_in_checked_years"], len(days))
+        self.assertEqual(stress["reference_sessions"], 60)
+        self.assertEqual(stress["missing_reference_dates"], days[60:])
+        self.assertEqual(stress["candidate_bar_sessions"]["510300"], 60)
+        self.assertEqual(stress["candidate_bar_sessions"]["511360"], 0)
+
+    def test_unknown_calendar_years_not_inferred_from_reference(self):
+        with patch.object(stage, "official_days", return_value={2025: set()}):
+            diag = stage.build_stage(self.source, self.output)["calendar_diagnostics"]
+        self.assertEqual(diag["historical"]["unverified_years"], [2022, 2023, 2024])
+        self.assertEqual(diag["historical"]["checked_years"], [2025])
+        self.assertEqual(diag["stress"]["unverified_years"], [2026])
+        self.assertTrue(all(d.startswith("2025-") for d in diag["historical"]["missing_reference_dates"]))
+
+    def test_static_contract_success_is_never_decision_time_validation(self):
+        gate = {"missing_buckets": [], "ready_for_full_q007_backtest": True}
+        with patch.object(stage.q, "validate_q007_universe_coverage", return_value=gate):
+            report = stage.build_stage(self.source, self.output)
+        self.assertTrue(report["static_contracts_satisfied"])
+        self.assertFalse(report["point_in_time_verified"])
+        self.assertFalse(report["ready_for_full_q007_backtest"])
+
     def test_drift_or_missing_reference_cannot_publish(self):
         with patch.object(stage, "FROZEN_V2", "wrong"), self.assertRaises(ValueError):
             stage.build_stage(self.source, self.output)

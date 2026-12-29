@@ -226,7 +226,7 @@ def prepare_fixtures(work: Path, fixtures_dir: Path) -> dict[str, dict[str, str 
     fixtures_dir.mkdir()
     all_days = sv.build_simulated_ledger(ledger, bench, days=140)["sim_days"]
     meta: dict[str, dict[str, str | int]] = {}
-    targets = [("0d", 0), ("23d", 23), ("60d", 60), ("140d", 140)]
+    targets = [("0d", 0), ("23d", 23), ("60d", 60), ("reviewed", 60), ("140d", 140)]
     for name, n in targets:
         out = fixtures_dir / name
         cutoff = "2026-12-25" if n == 0 else all_days[n - 1]
@@ -237,6 +237,7 @@ def prepare_fixtures(work: Path, fixtures_dir: Path) -> dict[str, dict[str, str 
             benchmark_cache=bench,
             as_of_day=cutoff,
             mode="simulated",
+            review_completed_milestones=[60] if name == "reviewed" else [],
         )
         prog = res["progress"]
         assert prog["verified_common_days"] == n, (name, prog["verified_common_days"])
@@ -400,6 +401,7 @@ def _run_ui(work: Path) -> dict:
                 ("0d", ["等待首日结算", "0 日", "0/60", "模拟验收"], ["校验阻断", "状态异常"]),
                 ("23d", ["23 日", "23/60", "剩 37 日", "第 40 日", "剩 17 日", "模拟验收", "第20日初评"], ["阻断待查", "口径不一致"]),
                 ("60d", ["60 日", "首次正式评审待人工复核", "第 120 日", "观察榜", "模拟验收"], ["阻断待查", "口径不一致"]),
+                ("reviewed", ["首次评审已复核", "首次正式评审已人工复核", "第 120 日", "观察榜"], ["待人工复核", "待首次评审"]),
                 ("140d", ["140 日", "稳定性评审待人工复核", "第 244 日", "模拟验收", "满一年"], ["阻断待查", "自动通过是"]),
             ]
             for w, h in ((360, 800), (390, 844), (1280, 800)):

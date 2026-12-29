@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 import sqlite3
+import tempfile
 from contextlib import closing
 from dataclasses import asdict
 from datetime import date
@@ -186,6 +187,65 @@ def generate(ledger: Path, benchmark: Path, through: str, out: Path, *, demo: bo
         return index
 
 
+def compare(ledger: Path, benchmark: Path, through: str, report_dir: Path, *, demo: bool = False) -> dict:
+    """Recompute from the source, without using the report engine or changing its output."""
+    metric_names = {"return_pct": "net_return_pct", "excess_pct": "excess_pp",
+                    "max_drawdown_pct": "max_drawdown_pct", "avg_position_pct": "avg_position_pct",
+                    "total_fees": "total_fees", "turnover_pct": "turnover_pct", "trade_count": "fill_count"}
+    issues = []
+    comparisons = 0
+    mode = "simulated" if demo else "readonly_local"
+
+    def read(path):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{path.name} 格式错误")
+        return data
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ref = generate(ledger, benchmark, through, Path(tmp), demo=demo)
+        folder = Path(tmp) / ("demo" if demo else "snapshot") / BATCH
+        progress_doc = read(report_dir / "progress.json")
+        catalog = read(report_dir / "reports/index.json")
+        nodes = [r["node"] for r in ref["reports"]]
+        if ref["blocked"] or ref["pending_nodes"] or progress_doc.get("blockers"):
+            issues.append("台账、基准或报告存在阻断")
+        if (progress_doc.get("as_of_day") != through
+                or progress_doc.get("verified_common_days") != ref["common_days"]
+                or any(d.get("batch_id") != BATCH or d.get("mode") != mode for d in (progress_doc, catalog))
+                or catalog.get("report_count") != len(nodes)
+                or [e["milestone_day"] for e in catalog["entries"]] != nodes):
+            issues.append("批次、模式、进度或索引不符")
+        for checkpoint in ref["reports"]:
+            n = checkpoint["node"]
+            expected = read(folder / checkpoint["file"])
+            report = read(report_dir / f"reports/m{n:03d}.json")
+            if (report.get("batch_id") != BATCH or report.get("mode") != mode
+                    or report.get("milestone_day") != n or report.get("cutoff_day") != expected["as_of"]
+                    or report.get("auto_pass") is not False or report.get("benchmark_available") is not True):
+                issues.append(f"第 {n} 日报告标识或状态不符")
+            for key in ("period", "cumulative"):
+                window, actual = expected[key], report[key + "_window"]
+                rows = {r["strategy_id"]: r for r in actual["strategies"]}
+                if (any(window[k] != actual.get(k) for k in ("base_day", "end_day"))
+                        or actual.get("sample_days") != window["days"]
+                        or actual.get("benchmark_code") != "H00300"
+                        or actual.get("h00300_return_pct") != window["H00300_pct"]
+                        or len(actual["strategies"]) != 5 or len(rows) != 5):
+                    issues.append(f"{n} {key} 日期、基准或策略数不符")
+                for row in window["rows"]:
+                    sid = row["strategy_id"]
+                    got = rows.get(sid, {})
+                    if got.get("version") != row["version"]:
+                        issues.append(f"{n} {key} {sid} 版本不符")
+                    for name, alias in metric_names.items():
+                        comparisons += 1
+                        if isinstance(got.get(alias), bool) or got.get(alias) != row[name]:
+                            issues.append(f"{n} {key} {sid} {alias} 不符")
+    return dict(mode=mode, batch_id=BATCH, through=through, common_days=ref["common_days"],
+                nodes=nodes, comparisons=comparisons, issues=issues, matched=not issues)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", required=True, type=Path)
@@ -193,7 +253,12 @@ if __name__ == "__main__":
     parser.add_argument("--through", required=True)
     parser.add_argument("--out-dir", type=Path, default=Path("data/strategy-validation-local"))
     parser.add_argument("--demo", action="store_true", help="Label synthetic inputs and isolate outputs")
+    parser.add_argument("--compare-dir", type=Path, help="Read and compare existing strategy_validation reports")
     args = parser.parse_args()
+    if args.compare_dir:
+        check = compare(args.ledger, args.benchmark_cache, args.through, args.compare_dir, demo=args.demo)
+        print(_encode(check))
+        raise SystemExit(0 if check["matched"] else 1)
     result = generate(args.ledger, args.benchmark_cache, args.through, args.out_dir, demo=args.demo)
     print(_encode(result))
     raise SystemExit(1 if result["blocked"] or result["pending_nodes"] else 0)

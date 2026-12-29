@@ -10,9 +10,12 @@ import csv
 import json
 import sqlite3
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 
+from etf_monitor.calendar import official_days
 from tools import q007_asset_study as q
+from tools.paper_forward_integrity import open_sessions_between
 
 
 FROZEN_V2 = "676eed7a3ca30c5854ecdd9e9ef2bf39919f00d272d466130ce86d1d1f17e6dd"
@@ -111,6 +114,45 @@ def coverage(db: sqlite3.Connection) -> list[dict]:
     return rows
 
 
+def calendar_diagnostics(db: sqlite3.Connection) -> dict:
+    """Count observed dates against an independent calendar, even when an entire segment is absent."""
+    years = set(official_days())
+    observed: dict[str, set[str]] = {}
+    for symbol, day in db.execute("SELECT symbol,day FROM daily"):
+        observed.setdefault(symbol, set()).add(day)
+
+    def window(start: date, end: date) -> dict:
+        checked, unknown, days = [], [], []
+        for year in range(start.year, end.year + 1):
+            if year not in years:
+                unknown.append(year)
+                continue
+            checked.append(year)
+            first = max(start, date(year, 1, 1))
+            last = min(end, date(year, 12, 31))
+            days.extend(open_sessions_between((first - timedelta(days=1)).isoformat(), last.isoformat()))
+        expected = set(days)
+        ref = observed.get(REFERENCE, set())
+        return {
+            "from": start.isoformat(), "through": end.isoformat(),
+            "checked_years": checked, "unverified_years": unknown,
+            "expected_sessions_in_checked_years": len(days),
+            "reference_sessions": len(expected & ref),
+            "missing_reference_dates": [d for d in days if d not in ref],
+            "candidate_bar_sessions": {
+                c: len(expected & observed.get(("sh" if c.startswith("5") else "sz") + c, set()))
+                for c in POOL
+            },
+        }
+
+    return {
+        "source": "etf_monitor.calendar.official_days",
+        "scope": "Date presence only. No inferred holidays, listing dates or eligibility.",
+        "historical": window(date.fromisoformat(START), q.FULL_YEAR_BASE),
+        "stress": window(q.FULL_YEAR_BASE + timedelta(days=1), q.FULL_YEAR_END),
+    }
+
+
 def build_stage(source: Path, out_dir: Path) -> dict:
     verify_definition()
     before = snapshot_hash(source)
@@ -123,6 +165,7 @@ def build_stage(source: Path, out_dir: Path) -> dict:
         if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Staging database failed integrity check")
         annual = coverage(dst)
+        calendar = calendar_diagnostics(dst)
         counts = {t: dst.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in ("daily", "units", "unit_nav_ext", "observations")}
         observations = [list(r) for r in dst.execute(
@@ -143,6 +186,7 @@ def build_stage(source: Path, out_dir: Path) -> dict:
         "source_file": source.name, "source_sha256": before, "stage_sha256": q.sha256_file(stage),
         "matches_registered_history": before == q.EXPECTED_INPUT_SHA256["history.sqlite"],
         "reference": "sh000300 observed days, not an official calendar. Gaps include pre-listing dates.",
+        "calendar_diagnostics": calendar,
         "coverage": "Positive raw fields on reference dates. Provenance counts require source and "
                     "timezone-aware available_at. Neither counts nor first_seen establish PIT eligibility.",
         "scope": "2022–2026 raw daily, units, unit_nav and input_versions only. Corporate actions "
@@ -152,7 +196,11 @@ def build_stage(source: Path, out_dir: Path) -> dict:
         "codes_with_bars": present, "missing_p0_bars": [c for c in P0 if c not in present],
         "contract_failures": {c: q.validate_asset_data_contract(c, v) for c, v in contracts.items()},
         "missing_buckets": gate["missing_buckets"],
-        "ready_for_full_q007_backtest": gate["ready_for_full_q007_backtest"],
+        "static_contracts_satisfied": gate["ready_for_full_q007_backtest"],
+        "point_in_time_verified": False,
+        "eligibility_note": "Staging never authorizes a backtest. Version visibility at each decision "
+                            "time and corporate action adjustments require independent validation.",
+        "ready_for_full_q007_backtest": False,
     }
     tmp = out_dir / "manifest.tmp"
     tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
