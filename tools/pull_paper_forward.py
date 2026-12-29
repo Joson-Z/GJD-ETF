@@ -1,7 +1,9 @@
 """Read-only consistent backup helper: SQLite Online Backup API + restore verification."""
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
 import re
 import shlex
 import sqlite3
@@ -89,7 +91,7 @@ def _remote_checked(ssh, command: str, timeout: int, action: str) -> None:
         raise RuntimeError(f"远端 SQLite {action}失败(rc={status}): {message}")
 
 
-def pull_backup(ssh, dest: Path) -> dict[str, object]:
+def pull_backup(ssh, dest: Path, *, include_log: bool = True) -> dict[str, object]:
     """Stage a unique snapshot per pull. Commit the verified database last."""
     dest.mkdir(parents=True, exist_ok=True)
     remote_db = f"{REMOTE_BASE}/state/paper_forward.sqlite"
@@ -107,6 +109,8 @@ def pull_backup(ssh, dest: Path) -> dict[str, object]:
                 _remote_checked(ssh, shlex.join(["rm", "-f", "--", *files]), 10, "临时文件清理")
             info = verify_backup_restore(staged_db)
             for rel in ("state/paper-forward.json", "logs/paper_forward.log", "state/paper_forward.H00300.json"):
+                if not include_log and rel.startswith("logs/"):
+                    continue
                 staged = Path(tmp) / Path(rel).name
                 try:
                     sftp.get(f"{REMOTE_BASE}/{rel}", str(staged))
@@ -129,7 +133,50 @@ def pull_backup(ssh, dest: Path) -> dict[str, object]:
         return info
 
 
-def main() -> int:
+def pull_validation_snapshot(ssh, dest: Path) -> Path:
+    """Publish a new, checked three-file snapshot. Never merge with a previous pull."""
+    from tools import check_validation_bundle as bundle
+
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / (bundle.CHECKED_PREFIX + uuid.uuid4().hex)
+    with tempfile.TemporaryDirectory(dir=dest, prefix=".pf-check-") as tmp:
+        staging = Path(tmp)
+        candidate = staging / "snapshot"
+        # Read both side files before and after SQLite backup. Even when the
+        # same date appears in both, a concurrent refresh may change the bytes.
+        sides = (bundle.SITE_JSON_FILENAME, bundle.BENCHMARK_FILENAME)
+        with ssh.open_sftp() as sftp:
+            for name in sides:
+                sftp.get(f"{REMOTE_BASE}/state/{name}", str(staging / name))
+        pull_backup(ssh, candidate, include_log=False)
+        for name in sides:
+            other = candidate / name
+            if not other.is_file() or (staging / name).read_bytes() != other.read_bytes():
+                raise ValueError(f"拉取期间文件变化或缺失，未发布副本: {name}")
+
+        # Keep derived reports outside the immutable backup tree. The user can
+        # reproduce them from the final directory without stale staging paths.
+        with tempfile.TemporaryDirectory(prefix="pf-validation-") as scratch:
+            report = bundle.check_validation_bundle(candidate, Path(scratch), requested_mode="readonly_local")
+            if (report["mode"] != "readonly_local" or not report["ok"] or report["status"] != "passed"):
+                reasons = [i["code"] for i in report["issues"]]
+                raise ValueError(f"真实副本联验未通过，未发布: {report['status']} {reasons}")
+            receipt = bundle.snapshot_receipt(candidate, report)
+
+        (candidate / bundle.RECEIPT_FILENAME).write_text(
+            json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        if target.exists():
+            raise FileExistsError(target)
+        candidate.rename(target)
+    return target
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="只读拉取纸面前瞻台账的一致性备份")
+    parser.add_argument("--validation-snapshot", action="store_true",
+                        help="严格核验同一次拉取的台账、榜单与 H00300，按独立目录保存，不抓日志")
+    args = parser.parse_args(argv)
     import paramiko
 
     deploy_file = ROOT / "data/deploy_upgrade.py"
@@ -147,6 +194,10 @@ def main() -> int:
             allow_agent=False,
             look_for_keys=False,
         )
+        if args.validation_snapshot:
+            snapshot = pull_validation_snapshot(ssh, dest)
+            print(f"validation_snapshot={snapshot}")
+            return 0
         info = pull_backup(ssh, dest)
     print(
         f"integrity_check={info['integrity_check']} states={info['states']} "

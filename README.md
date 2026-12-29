@@ -88,6 +88,23 @@ python -m tools.paper_forward init-batch --batch-id cmp-v2 --ledger pf-new/paper
 - `settle` 只负责结算。用 `reconcile` 核对当日结算和次日计划，不补写订单。等待数据返回 75，阻断返回 78。保留原始台账，先核对错误键和源数据，禁止改写原订单。
 - `watchdog --published-json` 直接核对站点文件，`--json-out` 指向待发布文件。运行脚本需要 Bash、Docker、flock 和站点发布权限。部署前用 `systemd-analyze verify` 检查两个 timer，另用 `bash -n deploy/run_paper_forward.sh` 验证换行与语法。备份工具在本地恢复校验成功后才替换当日备份。
 
+### 五策略验证进度与备份
+
+本地模拟演示不连接云端。下面的命令在独立目录生成 61 个有效共同交易日的合成台账和 3 份阶段报告。安装了 Playwright 和 Edge 时，可追加 `--ui-check` 验证手机预览。
+
+```bash
+python -m tools.check_validation_bundle --demo --demo-days 61 --out-dir data/validation-demo-61
+```
+
+已有只读副本时，直接使用下方第二条命令。需要新拉取且具备云端访问授权时，第一条命令使用现有 SSH 配置读取数据，通过 SQLite 在线备份接口生成临时副本，完成传输后清理远端临时文件。原有无参数备份方式保留。
+
+```bash
+python -m tools.pull_paper_forward --validation-snapshot
+python -m tools.check_validation_bundle --snapshot-dir "<validation_snapshot 输出的目录>" --mode readonly_local --out-dir data/validation-check
+```
+
+严格模式要求台账、榜单和 H00300 三件齐全，前后两次下载的榜单与基准逐字节一致，且本地联验通过。它在 `data/paper-forward-backups/<日期>/` 下生成独立的 `pf-checked-*` 目录并写入输入摘要清单。复验使用这一级目录，每次选择独立输出目录。清单用于发现意外混用或文件改动，不证明数据源的发布时间。详见[节点口径及本地验收](ai-docs/collab/inbox-gpt/20261230-五策略验证节点与只读副本联验.md)。
+
 ### 五策略历史回放与全收益基准
 
 独立服务 `guanchao-paper-forward.service` 以只读方式挂载云端历史库。工作日北京时间 21:10 开始结算，至 23:10 每 10 分钟复核，早间 08:45、09:05、09:10 补查。独立巡检在 08:50、09:15、21:35、23:15 读回站点文件。是否应当结算以交易日历和时间为准。首次计划齐备但还没有共同交易日时，首页列出版本与首日计划进度。五策略批次的 25 条计划含观望或持有；原三策略主卡另外保留 15 条。一次触发不会重复结算同一计划。

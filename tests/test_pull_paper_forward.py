@@ -1,5 +1,6 @@
 """Offline backup tests. No SSH credentials, network access or live ledger."""
 
+import hashlib
 import io
 import json
 import shlex
@@ -12,6 +13,7 @@ from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from tools import check_validation_bundle as bundle
 from tools import pull_paper_forward as backup
 
 
@@ -114,6 +116,80 @@ class PaperBackupTests(unittest.TestCase):
                     backup.pull_backup(ssh, self.dest.parent)
                 self.assert_cleanup_attempted(ssh)
                 self.assert_preserved()
+
+    def validation_remote(self, directory, *, change=None, missing=None):
+        ssh = self.fake_ssh()
+        counts = {}
+
+        def get(remote, local):
+            name = bundle.LEDGER_FILENAME if remote.endswith(".sqlite") else Path(remote).name
+            self.assertIn(name, bundle.SNAPSHOT_FILES)  # No logs or credentials.
+            counts[name] = counts.get(name, 0) + 1
+            if name == missing and counts[name] == 2:
+                raise FileNotFoundError(name)
+            data = (directory / name).read_bytes()
+            if name == change and counts[name] == 2:
+                data += b" "
+            Path(local).write_bytes(data)
+
+        ssh.open_sftp.return_value.__enter__.return_value.get.side_effect = get
+        return ssh
+
+    def test_strict_pull_does_not_merge_missing_or_concurrently_updated_files(self):
+        remote = self.root / "remote"
+        bundle.build_synthetic_snapshot_bundle(remote, days=1)
+        for name in (bundle.SITE_JSON_FILENAME, bundle.BENCHMARK_FILENAME):
+            previous = self.dest.parent / name
+            previous.write_bytes(b"old")
+            for failure in ("change", "missing"):
+                with self.subTest(name=name, failure=failure):
+                    ssh = self.validation_remote(remote, **{failure: name})
+                    with self.assertRaisesRegex(ValueError, "变化或缺失"), redirect_stdout(io.StringIO()):
+                        backup.pull_validation_snapshot(ssh, self.dest.parent)
+                    self.assert_cleanup_attempted(ssh)
+                    self.assertEqual(previous.read_bytes(), b"old")
+                    self.assertEqual(self.dest.read_bytes(), self.old)
+                    self.assertFalse(any(p.is_dir() for p in self.dest.parent.iterdir()))
+
+    def test_strict_pull_refuses_simulated_data_before_publication(self):
+        remote = self.root / "remote"
+        bundle.build_synthetic_snapshot_bundle(remote, days=5)
+        ssh = self.validation_remote(remote)
+        with self.assertRaisesRegex(ValueError, "真实副本联验未通过"), redirect_stdout(io.StringIO()):
+            backup.pull_validation_snapshot(ssh, self.dest.parent)
+        self.assert_cleanup_attempted(ssh)
+        self.assert_preserved()
+
+    def test_strict_publication_is_isolated_and_no_partial_on_rename_failure(self):
+        remote = self.root / "remote"
+        bundle.build_synthetic_snapshot_bundle(remote, days=1)
+        # Stub the external validation decision to exercise only the publication boundary.
+        def accepted(candidate, scratch, *, requested_mode):
+            self.assertEqual(requested_mode, "readonly_local")
+            self.assertNotIn(candidate, scratch.parents)
+            files = {}
+            for name in bundle.SNAPSHOT_FILES:
+                digest = hashlib.sha256((candidate / name).read_bytes()).hexdigest()
+                files[name] = {"unchanged": True, "sha256_before": digest, "sha256_after": digest}
+            return {"ok": True, "status": "passed", "mode": requested_mode, "inputs": files,
+                    "summary": {"batch_id": bundle.TARGET_BATCH_ID, "benchmark_available": True},
+                    "checked_at": "2026-12-30T02:20:00+08:00"}
+
+        def pull():
+            return backup.pull_validation_snapshot(self.validation_remote(remote), self.dest.parent)
+
+        with patch.object(bundle, "check_validation_bundle", side_effect=accepted), redirect_stdout(io.StringIO()):
+            one, two = pull(), pull()
+            with patch.object(Path, "rename", side_effect=OSError("rename failed")), self.assertRaises(OSError):
+                pull()
+        self.assertNotEqual(one, two)
+        self.assertEqual(set(self.dest.parent.iterdir()), {self.dest, one, two})
+        for target in (one, two):
+            self.assertEqual({p.name for p in target.iterdir()}, {*bundle.SNAPSHOT_FILES, bundle.RECEIPT_FILENAME})
+            receipt = json.loads((target / bundle.RECEIPT_FILENAME).read_text(encoding="utf-8"))
+            for name in bundle.SNAPSHOT_FILES:
+                self.assertEqual(receipt["sha256"][name], hashlib.sha256((target / name).read_bytes()).hexdigest())
+        self.assertEqual(self.dest.read_bytes(), self.old)
 
     def test_same_day_pulls_use_unique_paths_and_only_publish_verified_data(self):
         remote_paths = set()

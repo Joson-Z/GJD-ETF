@@ -53,6 +53,9 @@ TARGET_FIRST_DAY = sv.TARGET_FIRST_PLANNED_DAY
 LEDGER_FILENAME = "paper_forward.sqlite"
 SITE_JSON_FILENAME = "paper-forward.json"
 BENCHMARK_FILENAME = "paper_forward.H00300.json"
+RECEIPT_FILENAME = "validation-snapshot.json"
+CHECKED_PREFIX = "pf-checked-"
+SNAPSHOT_FILES = (LEDGER_FILENAME, SITE_JSON_FILENAME, BENCHMARK_FILENAME)
 
 REAL_SNAPSHOT_PENDING = "真实副本待验"
 ZERO_REPORT_RECOMPUTE_LABEL = "零期报告（未达第20日，暂无到期阶段报告收益复算项）"
@@ -985,6 +988,46 @@ def _empty_three_sources() -> dict[str, dict[str, Any]]:
     }
 
 
+def snapshot_receipt(snapshot: Path, report: Mapping[str, Any]) -> dict[str, Any]:
+    """Pin the three actual input bytes after a successful full validation."""
+    summary = report["summary"]
+    if (report.get("ok") is not True or report.get("status") != "passed"
+            or report.get("mode") not in ("readonly_local", "simulated")
+            or summary.get("batch_id") != TARGET_BATCH_ID or summary.get("benchmark_available") is not True):
+        raise ValueError("副本尚未通过完整联验，不能生成接收清单")
+    hashes = {}
+    for name in SNAPSHOT_FILES:
+        info = report["inputs"][name]
+        digest = _file_sha256(snapshot / name)
+        if (not info.get("unchanged") or info["sha256_before"] != digest or info["sha256_after"] != digest):
+            raise ValueError(f"联验后输入已改变: {name}")
+        hashes[name] = digest
+    return {
+        "schema_version": "1.0.0", "batch_id": TARGET_BATCH_ID, "mode": report["mode"],
+        "checked_at": report["checked_at"], "sha256": hashes,
+    }
+
+
+def _read_snapshot_receipt(snapshot: Path, inputs: Mapping[str, Any]) -> str | None:
+    """Older explicit local directories remain supported. Strict pulls require a receipt."""
+    path = snapshot / RECEIPT_FILENAME
+    if not path.exists() and not path.is_symlink():
+        if snapshot.name.startswith(CHECKED_PREFIX):
+            raise ValueError("严格副本缺少接收清单")
+        return None
+    ok, _ = _check_file_in_snapshot_dir(path, snapshot)
+    if not ok or path.is_symlink() or not path.is_file():
+        raise ValueError("接收清单必须为副本目录内的普通文件")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(doc, dict) or doc.get("schema_version") != "1.0.0"
+            or doc.get("batch_id") != TARGET_BATCH_ID or doc.get("mode") not in ("readonly_local", "simulated")):
+        raise ValueError("接收清单版本、批次或来源模式不匹配")
+    expected = {name: inputs[name]["sha256_before"] for name in SNAPSHOT_FILES}
+    if not all(expected.values()) or doc.get("sha256") != expected:
+        raise ValueError("接收清单与台账、榜单或基准的文件摘要不匹配")
+    return doc["mode"]
+
+
 def check_validation_bundle(
     snapshot_dir: Path | None,
     out_dir: Path,
@@ -1121,6 +1164,11 @@ def check_validation_bundle(
             }
         )
 
+    try:
+        receipt_mode = _read_snapshot_receipt(snap_resolved, inputs_meta)
+    except (OSError, ValueError) as exc:
+        issues.append({"code": "invalid_snapshot_receipt", "stage": "input", "message": str(exc)})
+
     # Check standalone SQLite (reject WAL / journal / shm)
     if inputs_meta[LEDGER_FILENAME]["exists"]:
         ok_sa, err_sa = _check_standalone_sqlite(ledger_path)
@@ -1213,6 +1261,9 @@ def check_validation_bundle(
             issues.append({"code": "sqlite_integrity_failed", "stage": "ledger_audit", "message": f"SQLite 完整性校验失败: {ic}"})
 
         mode_info = _detect_mode_markers(db, site_json, bench_json)
+        if receipt_mode and receipt_mode != mode_info["detected_mode"]:
+            issues.append({"code": "invalid_snapshot_receipt", "stage": "input",
+                           "message": "接收清单的来源模式与独立检测结果不一致"})
         for conf in mode_info["conflicts"]:
             issues.append({"code": "mode_marker_conflict", "stage": "mode", "message": conf})
 

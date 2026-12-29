@@ -53,6 +53,54 @@ class CheckValidationBundleTests(unittest.TestCase):
         meta = cvb.build_synthetic_snapshot_bundle(bdir, **kwargs)
         return bdir, meta
 
+    def test_checked_snapshot_pins_all_three_inputs_and_requires_receipt(self) -> None:
+        snap, _ = self._make_bundle("source", days=20)
+        report = cvb.check_validation_bundle(snap, self.root / "first")
+        self.assertTrue(report["ok"], report["issues"])
+        receipt = cvb.snapshot_receipt(snap, report)
+        self.assertEqual(receipt["sha256"], _dir_digests(snap))
+        self.assertEqual(receipt["mode"], "simulated")
+        snap = snap.rename(self.root / (cvb.CHECKED_PREFIX + "trial"))
+
+        def check_rejected():
+            result = cvb.check_validation_bundle(snap, self.root / "rejected")
+            self.assertEqual(result["status"], "input_rejected")
+            self.assertIn("invalid_snapshot_receipt", {i["code"] for i in result["issues"]})
+
+        check_rejected()
+        path = snap / cvb.RECEIPT_FILENAME
+        for invalid in ("{", "[]", json.dumps(dict(receipt, batch_id="other"))):
+            path.write_text(invalid, encoding="utf-8")
+            check_rejected()
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        for name in cvb.SNAPSHOT_FILES:
+            with self.subTest(name=name):
+                item = snap / name
+                original = item.read_bytes()
+                item.write_bytes(original + b" ")
+                check_rejected()
+                with self.assertRaisesRegex(ValueError, "输入已改变"):
+                    cvb.snapshot_receipt(snap, report)
+                item.write_bytes(original)
+        before = _dir_digests(snap)
+        self.assertTrue(cvb.check_validation_bundle(snap, self.root / "second")["ok"])
+        self.assertEqual(before, _dir_digests(snap))
+
+    def test_receipt_cannot_upgrade_simulated_or_incomplete_snapshot(self) -> None:
+        snap, _ = self._make_bundle("source", days=5)
+        report = cvb.check_validation_bundle(snap, self.root / "first")
+        for bad in (dict(report, ok=False), dict(report, status="partial_missing_benchmark"),
+                    dict(report, summary=dict(report["summary"], benchmark_available=False))):
+            with self.assertRaises(ValueError):
+                cvb.snapshot_receipt(snap, bad)
+        doc = cvb.snapshot_receipt(snap, report)
+        doc["mode"] = "readonly_local"
+        (snap / cvb.RECEIPT_FILENAME).write_text(json.dumps(doc), encoding="utf-8")
+        result = cvb.check_validation_bundle(snap, self.root / "second")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["mode"], "simulated")
+        self.assertIn("invalid_snapshot_receipt", {i["code"] for i in result["issues"]})
+
     def test_rejects_wal_journal_shm_and_wal_header(self) -> None:
         snap, _ = self._make_bundle("wal_snap", days=1)
         out = self.root / "wal_out"
