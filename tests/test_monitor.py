@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from concurrent.futures import Future
 from dataclasses import replace
@@ -110,7 +111,7 @@ class MonitorTests(unittest.TestCase):
             (True, "1", "国家队 ETF 简报｜收盘", True),
         ):
             client = qq.QQBot("1234567890", "fixture", self.directory / "binding.json", show_links=links)
-            with patch.dict("os.environ", QQ_DASHBOARD_LINK=enabled), patch.object(
+            with patch.object(os, "environ", dict(os.environ, QQ_DASHBOARD_LINK=enabled)), patch.object(
                 client, "recipient", return_value="A" * 32
             ), patch.object(client, "authorization", return_value="fixture"), patch.object(
                 client, "_request", return_value={"id": "fixture"}
@@ -191,7 +192,7 @@ class MonitorTests(unittest.TestCase):
                     raise KeyboardInterrupt from None
 
             with (
-                patch.dict("os.environ", {"MONITOR_MODE": mode, "PUSH_CHANNEL": "pushplus"}),
+                patch.object(os, "environ", dict(os.environ, MONITOR_MODE=mode, PUSH_CHANNEL="pushplus")),
                 patch("etf_monitor.__main__.local_now", side_effect=lambda: now),
                 patch("etf_monitor.__main__.time.sleep", side_effect=advance),
                 patch("etf_monitor.__main__.check_notices", side_effect=fake_notices),
@@ -362,7 +363,7 @@ class MonitorTests(unittest.TestCase):
             return response
 
         with (
-            patch.dict("os.environ", {"TUSHARE_TOKEN": "fixture"}),
+            patch.object(os, "environ", dict(os.environ, TUSHARE_TOKEN="fixture")),
             patch.object(market, "local_now", return_value=NOW),
             patch.object(market.requests, "post", side_effect=mock_response) as post,
             connect(settings.db_path) as db,

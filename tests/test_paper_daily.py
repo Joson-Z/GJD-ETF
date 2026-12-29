@@ -43,7 +43,7 @@ class DailyTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder)/'daily.json'
             path.write_text(json.dumps(data))
-            with patch.dict(os.environ, PF_DAILY_CHANNEL=str(path)):
+            with patch.object(os, "environ", dict(os.environ, PF_DAILY_CHANNEL=str(path))):
                 return daily.read_channel(DAY, NOW)
 
     def test_channel_matches_raw_db_and_adds_no_shares(self):

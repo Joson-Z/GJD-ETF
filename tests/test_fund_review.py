@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -40,7 +41,28 @@ def bundle(a=FLAT, b=FLAT, c=FLAT, d=FLAT):
     }
 
 
+def review_env(**settings):
+    # Overlay only the review configuration. Clearing the live process mapping
+    # drops empty inherited values on Windows, even on mock teardown.
+    env = os.environ.copy()
+    for key in ("MONITOR_MODE", "PUSH_CHANNEL", "FUND_REVIEW_PUSH_MODE", "ALERT_PUSH_MODE", "MONITOR_DB"):
+        env.pop(key, None)
+    return patch.object(os, "environ", {**env, **settings})
+
+
 class FundReviewTests(unittest.TestCase):
+    def test_review_env_restores_host_after_exception(self):
+        host = {"MONITOR_MODE": "push", "PUSH_CHANNEL": "qq", "FUND_REVIEW_PUSH_MODE": "push",
+                "ALERT_PUSH_MODE": "push", "EMPTY": ""}
+        with patch.object(os, "environ", host):
+            with self.assertRaisesRegex(RuntimeError, "test exit"):
+                with review_env(MONITOR_DB="test"):
+                    self.assertEqual(os.environ, {"EMPTY": "", "MONITOR_DB": "test"})
+                    raise RuntimeError("test exit")
+            self.assertIs(os.environ, host)
+            self.assertNotIn("MONITOR_DB", os.environ)
+            self.assertEqual(os.environ["EMPTY"], "")
+
     def test_exit_only_rebound_windows_and_never_buy(self):
         text_ma = review.review(bundle(REBOUND_MA), DAY)
         self.assertIsNotNone(text_ma)
@@ -195,8 +217,8 @@ class FundReviewTests(unittest.TestCase):
         data["014320"][0]["DWJZ"] = "invalid-nav"
         data["016708"][0]["JZZZL"] = "invalid-change"
         fetch.side_effect = data.__getitem__
-        with tempfile.TemporaryDirectory() as folder, patch.dict(
-            "os.environ", MONITOR_MODE="push", PUSH_CHANNEL="qq", FUND_REVIEW_PUSH_MODE="push",
+        with tempfile.TemporaryDirectory() as folder, review_env(
+            MONITOR_MODE="push", PUSH_CHANNEL="qq", FUND_REVIEW_PUSH_MODE="push",
             MONITOR_DB=folder + "/monitor.sqlite",
         ):
             self.assertEqual(review.run(datetime(2026, 12, 23, 21), DAY), "accepted")
@@ -282,23 +304,21 @@ class FundReviewTests(unittest.TestCase):
         self.assertIn(f"preview {DAY}", staggered_preview)
 
         fetch.side_effect = lambda code: bundle(LOW)[code]
-        with patch.dict("os.environ", {}, clear=True):
+        with review_env():
             self.assertEqual(review.run(now, DAY), "disabled")
-        with patch.dict("os.environ", MONITOR_MODE="push", PUSH_CHANNEL="qq", ALERT_PUSH_MODE="push"):
+        with review_env(MONITOR_MODE="push", PUSH_CHANNEL="qq", ALERT_PUSH_MODE="push"):
             self.assertEqual(review.run(now.replace(hour=15), DAY), "outside_window")
             self.assertEqual(review.run(now.replace(hour=8), DAY), "outside_window")
             self.assertEqual(review.run(now.replace(day=24), DAY), "waiting")
         # Dedicated FUND_REVIEW_PUSH_MODE decouples off-exchange review from intraday ALERT_PUSH_MODE
-        with patch.dict(
-            "os.environ",
+        with review_env(
             MONITOR_MODE="push",
             PUSH_CHANNEL="qq",
             ALERT_PUSH_MODE="record",
             FUND_REVIEW_PUSH_MODE="push",
         ):
             self.assertEqual(review.run(now.replace(day=24), DAY), "waiting")
-        with patch.dict(
-            "os.environ",
+        with review_env(
             MONITOR_MODE="push",
             PUSH_CHANNEL="qq",
             ALERT_PUSH_MODE="push",
@@ -316,8 +336,7 @@ class FundReviewTests(unittest.TestCase):
             return bundle(RISK, LOW)[code]
 
         fetch.side_effect = fetch_with_failure
-        with tempfile.TemporaryDirectory() as folder, patch.dict(
-            "os.environ",
+        with tempfile.TemporaryDirectory() as folder, review_env(
             MONITOR_MODE="push",
             PUSH_CHANNEL="qq",
             ALERT_PUSH_MODE="push",
@@ -338,8 +357,7 @@ class FundReviewTests(unittest.TestCase):
     @patch.object(review, "fetch")
     def test_evening_and_morning_share_one_claim_and_legacy_db_compat(self, fetch, bot):
         fetch.side_effect = lambda code: bundle(RISK, LOW)[code]
-        with tempfile.TemporaryDirectory() as folder, patch.dict(
-            "os.environ",
+        with tempfile.TemporaryDirectory() as folder, review_env(
             MONITOR_MODE="push",
             PUSH_CHANNEL="qq",
             ALERT_PUSH_MODE="push",
@@ -351,8 +369,7 @@ class FundReviewTests(unittest.TestCase):
 
         # Pre-populated row written by legacy 2-fund script returns duplicate without sending
         bot.reset_mock()
-        with tempfile.TemporaryDirectory() as folder, patch.dict(
-            "os.environ",
+        with tempfile.TemporaryDirectory() as folder, review_env(
             MONITOR_MODE="push",
             PUSH_CHANNEL="qq",
             ALERT_PUSH_MODE="push",
