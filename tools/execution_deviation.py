@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import hashlib
 import json
 import math
@@ -25,10 +26,12 @@ import re
 import shutil
 import sqlite3
 import statistics
+import sys
 import tempfile
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -45,11 +48,136 @@ LOW_SAMPLE_TRADING_DAYS = 20
 DEFAULT_PAPER_COMMISSION_RATE = 0.0001
 DEFAULT_PAPER_MIN_COMMISSION = 0.10
 STOCK_SELL_STAMP_TAX_RATE = 0.0005
+DEFAULT_WRONG_PRICE_BPS = 50.0
+VALID_SOURCE_MODES = frozenset({"readonly_ledger", "demo_synthetic"})
+ZERO_LIVE_FILLS_BANNER = "尚无实盘成交，待导入"
 
 VALID_SIDES = frozenset({"buy", "sell"})
 VALID_ACTUAL_STATUSES = frozenset({"filled", "partial", "missed", "chased", "skipped_by_user"})
 EXECUTED_STATUSES = frozenset({"filled", "partial", "chased"})
 NON_EXECUTED_STATUSES = frozenset({"missed", "skipped_by_user"})
+VALID_PAPER_ACTIONS = frozenset(
+    {
+        "buy",
+        "sell",
+        "open_buy",
+        "limit_buy",
+        "open_sell",
+        "limit_sell",
+        "stop_sell",
+        "close_sell",
+        "add",
+        "reduce",
+        "hold",
+        "hold_flat",
+        "hold_position",
+    }
+)
+VALID_MATCH_STATUSES = frozenset({"matched", "unrecorded", "unmatched_actual", "recorded_no_ref"})
+VALID_ALERT_LEVELS = frozenset({"green", "yellow", "red"})
+VALID_ANOMALY_CODES = frozenset(
+    {"missed", "partial", "chased", "limit_breach", "wrong_price", "unrecorded", "unmatched_actual"}
+)
+VALID_ALERT_FLAG_CODES = frozenset(
+    {
+        "HIGH_MEDIAN_SLIPPAGE",
+        "HIGH_MISSED_ORDER_RATE",
+        "HIGH_WEIGHTED_SLIPPAGE",
+        "HIGH_PARTIAL_FILL_RATIO",
+        "HIGH_CHASED_ORDER_RATE",
+        "HIGH_ANNUALIZED_DRAG",
+    }
+)
+
+_ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_WEEK_ID_RE = re.compile(r"^\d{4}-W\d{2}$")
+_CODE_RE = re.compile(r"^\d{6}$")
+_STRATEGY_ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{1,31}$")
+_LONG_DIGITS_RE = re.compile(r"\d{8,}")
+_FORBIDDEN_STRATEGY_TOKENS = frozenset(
+    {
+        "ACCOUNT",
+        "ACCT",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "PWD",
+        "APIKEY",
+        "COOKIE",
+        "CREDENTIAL",
+        "OPENID",
+        "UNIONID",
+        "QQ",
+        "UIN",
+        "CARD",
+        "CARDNO",
+        "CLIENT",
+        "HOLDER",
+        "USER",
+        "NAME",
+        "REALNAME",
+        "WEALTH",
+        "BALANCE",
+        "EQUITY",
+        "ASSETS",
+        "PERSONAL",
+        "PRIVATE",
+        "PHONE",
+        "MOBILE",
+        "IDCARD",
+        "EMAIL",
+        "BANK",
+        "BROKER",
+        "FUND",
+        "UNKNOWN",
+    }
+)
+_FORBIDDEN_STRATEGY_SUBSTRINGS = (
+    "ACCOUNT",
+    "TOKEN",
+    "SECRET",
+    "PASSW",
+    "APIKEY",
+    "COOKIE",
+    "CREDENTIAL",
+    "OPENID",
+    "UNIONID",
+    "CARDNO",
+    "CLIENT",
+    "HOLDER",
+    "REALNAME",
+    "USERNAME",
+    "WEALTH",
+    "BALANCE",
+    "EQUITY",
+    "PERSONAL",
+    "PRIVATE",
+    "BROKER",
+)
+_ALLOWED_BANNER_PATTERNS = (
+    re.compile(r"^尚无实盘成交，待导入$"),
+    re.compile(r"^已有实盘对账记录 \d+ 笔，但尚无已成交记录（预警级别：(GREEN|YELLOW|RED)）$"),
+    re.compile(r"^已对账实盘记录 \d+ 笔，其中已成交 \d+ 笔（预警级别：(GREEN|YELLOW|RED)）$"),
+    re.compile(r"^离线合成演练：尚无对账记录（非实盘）$"),
+    re.compile(r"^离线合成演练：已有模拟记录 \d+ 笔，无成交记录（非实盘）$"),
+    re.compile(r"^离线合成演练：已有模拟记录 \d+ 笔，模拟成交 \d+ 笔（非实盘，预警级别：(GREEN|YELLOW|RED)）$"),
+)
+
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+_REPORT_FORBIDDEN_SUFFIXES = (".sqlite", ".sqlite3", ".db", ".wal", ".shm", ".journal")
+_PROTECTED_REPO_DBS = (
+    ROOT / "data/paper_forward.sqlite",
+    ROOT / "data/history.sqlite",
+    ROOT / "data/monitor.sqlite",
+    ROOT / "data/research.sqlite",
+    ROOT / "data/fund-review.sqlite",
+    ROOT / "data/q007-receipts.sqlite",
+)
+_PROTECTED_REPO_DIRS = (
+    ROOT / "data/personal",
+)
 
 _ORDER_KIND_TO_ACTION: dict[str, str] = {
     "open_normal": "open_buy",
@@ -85,13 +213,101 @@ _SENSITIVE_NOTE_PATTERNS = (
     ),
     (
         re.compile(
-            r"(?:总资产|总资金|净资产|全账户|可用余额|账户余额|总市值|个人持仓)\s*[:：=]?\s*[¥￥]?[\d,.]+(?:\s*(?:万|亿|元|rmb|cny))?",
+            r"(?:户名|姓名|客户姓名|真实姓名|持有人)\s*[:：=]?\s*[\u4e00-\u9fffA-Za-z·]{2,16}"
+        ),
+        "[NAME_REDACTED]",
+    ),
+    (
+        re.compile(
+            r"(?:总资产|总资金|净资产|全账户|可用余额|账户余额|总市值|个人持仓|持仓金额|持仓市值)\s*[:：=]?\s*[¥￥]?[\d,.]+(?:\s*(?:万|亿|元|rmb|cny))?",
             re.IGNORECASE,
         ),
         "[WEALTH_REDACTED]",
     ),
     (re.compile(r"(?<!\d)\d{8,}(?!\d)"), "[ID_REDACTED]"),
     (re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._+/=-]+"), "[REDACTED]"),
+)
+
+_FORBIDDEN_WEEKLY_KEYS = frozenset(
+    {
+        "account_id",
+        "account_no",
+        "fund_account",
+        "client_id",
+        "client_name",
+        "holder_name",
+        "real_name",
+        "user_name",
+        "broker_credential",
+        "broker_token",
+        "token",
+        "access_token",
+        "secret",
+        "password",
+        "cookie",
+        "total_wealth",
+        "total_assets",
+        "total_equity",
+        "holding_amount",
+        "position_value",
+        "market_value",
+        "cash",
+        "balance",
+        "note",
+        "limit_price",
+        "paper_price",
+        "paper_fill_price",
+        "actual_price",
+        "paper_shares",
+        "actual_shares",
+        "paper_fee",
+        "actual_fee",
+        "slot_capital_rmb",
+        "executed_paper_notional_rmb",
+        "executed_actual_notional_rmb",
+        "slippage_drag_rmb",
+        "excess_fee_rmb",
+    }
+)
+_FORBIDDEN_WEEKLY_KEY_SUFFIXES = (
+    "_rmb",
+    "_yuan",
+    "_cash",
+    "_shares",
+    "_price",
+    "_fee",
+    "_amount",
+    "_value",
+    "_notional",
+)
+_WEEKLY_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "credential_kv",
+        re.compile(
+            r"(?i)[\"']?(token|access_token|secret|secret_key|password|passwd|apikey|api_key|"
+            r"openid|unionid|qq_id|uin|account_id|account_no|fund_account|client_id|card_no|cookie)"
+            r"[\"']?\s*[:=]\s*[\"']?[^\s\"',}]+[\"']?"
+        ),
+    ),
+    (
+        "account_phrase",
+        re.compile(r"(?:资金账号|股东代码|证券账号|交易账户|账户号|银行卡号|账号|卡号)\s*[:：=#]?\s*[A-Za-z0-9_-]{4,}"),
+    ),
+    (
+        "person_name_phrase",
+        re.compile(r"(?:户名|姓名|客户姓名|真实姓名|持有人)\s*[:：=]\s*[\u4e00-\u9fffA-Za-z·]{2,16}"),
+    ),
+    (
+        "wealth_or_holding_phrase",
+        re.compile(
+            r"(?:总资产|总资金|净资产|全账户|可用余额|账户余额|总市值|个人持仓|持仓金额|持仓市值)\s*[:：=]?\s*[¥￥]?[\d,.]+(?:\s*(?:万|亿|元|rmb|cny))?",
+            re.IGNORECASE,
+        ),
+    ),
+    ("long_numeric_id", re.compile(r"(?<!\d)\d{8,}(?!\d)")),
+    ("auth_header", re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._+/=-]+")),
+    ("win_path", re.compile(r"[A-Za-z]:\\[^\s\"'<>|,;]+")),
+    ("unix_path", re.compile(r"/(?:home|var|etc|tmp|pf|usr|opt|root|Users|mnt|srv|data)/[^\s\"'<>|,;]+")),
 )
 
 SCHEMA_SQL = """
@@ -109,6 +325,7 @@ CREATE TABLE IF NOT EXISTS paper_reference_orders (
     paper_price REAL NOT NULL,
     paper_shares INTEGER NOT NULL,
     paper_fee REAL,
+    limit_price REAL,
     source_kind TEXT NOT NULL,
     imported_at TEXT NOT NULL
 );
@@ -130,6 +347,7 @@ CREATE TABLE IF NOT EXISTS execution_records (
     paper_price REAL NOT NULL,
     paper_shares INTEGER NOT NULL,
     paper_fee REAL,
+    limit_price REAL,
     actual_status TEXT NOT NULL CHECK (actual_status IN ('filled', 'partial', 'missed', 'chased', 'skipped_by_user')),
     actual_price REAL,
     actual_shares INTEGER NOT NULL,
@@ -174,19 +392,252 @@ def estimate_paper_fee(amount_yuan: float, side: str, code: str) -> float:
     return round(comm + stamp, 4)
 
 
-def _validate_iso_day(raw: str) -> str:
-    text = str(raw or "").strip()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-        raise ValueError(f"无效交易日期: {raw}")
-    date.fromisoformat(text)
+def _validate_iso_day(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("trade_day 格式无效")
+    text = raw.strip()
+    if not _ISO_DAY_RE.fullmatch(text):
+        raise ValueError("trade_day 格式无效")
+    try:
+        date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError("trade_day 格式无效") from exc
     return text
 
 
-def _validate_code(raw: str) -> str:
-    text = str(raw or "").strip()
-    if not re.fullmatch(r"\d{5,6}", text):
-        raise ValueError(f"无效证券代码: {raw}")
+def _is_valid_iso_day(raw: Any) -> bool:
+    try:
+        _validate_iso_day(raw)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_valid_code(raw: Any) -> bool:
+    return isinstance(raw, str) and bool(_CODE_RE.fullmatch(raw.strip()))
+
+
+def _validate_code(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("code 不符合 6 位证券代码格式")
+    text = raw.strip()
+    if not _CODE_RE.fullmatch(text):
+        raise ValueError("code 不符合 6 位证券代码格式")
     return text
+
+
+def _is_valid_strategy_id(raw: Any) -> bool:
+    if not isinstance(raw, str):
+        return False
+    text = raw.strip()
+    if not _STRATEGY_ID_RE.fullmatch(text):
+        return False
+    if _LONG_DIGITS_RE.search(text):
+        return False
+    tokens = [tok for tok in re.split(r"[_-]+", text) if tok]
+    if any(tok in _FORBIDDEN_STRATEGY_TOKENS for tok in tokens):
+        return False
+    if any(sub in text for sub in _FORBIDDEN_STRATEGY_SUBSTRINGS):
+        return False
+    return True
+
+
+def _validate_strategy_id(raw: Any) -> str:
+    if not _is_valid_strategy_id(raw):
+        raise ValueError("strategy_id 不符合受控协议格式")
+    return str(raw).strip()
+
+
+def _validate_side(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("side 不在允许的协议枚举内")
+    text = raw.strip().lower()
+    if text not in VALID_SIDES:
+        raise ValueError("side 不在允许的协议枚举内")
+    return text
+
+
+def _validate_paper_action(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("paper_action 不在允许的协议枚举内")
+    text = raw.strip()
+    if text not in VALID_PAPER_ACTIONS:
+        raise ValueError("paper_action 不在允许的协议枚举内")
+    return text
+
+
+def _validate_actual_status(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("actual_status 不在允许的协议枚举内")
+    text = raw.strip().lower()
+    if text not in VALID_ACTUAL_STATUSES:
+        raise ValueError("actual_status 不在允许的协议枚举内")
+    return text
+
+
+def _validate_source_mode(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("source_mode 不在允许的协议枚举内")
+    text = raw.strip()
+    if text not in VALID_SOURCE_MODES:
+        raise ValueError("source_mode 不在允许的协议枚举内")
+    return text
+
+
+def _safe_error_message(exc: BaseException, *, fallback: str = "校验失败") -> str:
+    """Return a strictly sanitized error string that never echoes raw input payloads or paths."""
+    if isinstance(exc, json.JSONDecodeError):
+        return "JSON 格式解析失败"
+    if isinstance(exc, FileNotFoundError):
+        return "指定的输入文件不存在"
+    if isinstance(exc, sqlite3.Error):
+        return "数据库访问失败"
+    if isinstance(exc, OSError):
+        return "文件读写失败"
+    if isinstance(exc, (ValueError, RuntimeError)):
+        msg = sanitize_note(str(exc), max_len=160)
+        return msg or fallback
+    return fallback
+
+
+def _norm_path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _canonical_path_keys(path: Path) -> set[str]:
+    p = Path(path)
+    keys = {_norm_path_key(p.resolve(strict=False))}
+    try:
+        lexical = p.parent.resolve(strict=False) / p.name
+        keys.add(_norm_path_key(lexical))
+    except OSError:
+        keys.add(_norm_path_key(p))
+    return keys
+
+
+def _expand_sqlite_family(path: Path) -> list[Path]:
+    """Return base path plus SQLite sidecar paths (-wal/-shm/-journal), handling sidecar inputs too."""
+    p = Path(path)
+    candidates: list[Path] = []
+    for base in (p, p.resolve(strict=False)):
+        s = str(base)
+        low = s.lower()
+        stripped = base
+        for sfx in _SQLITE_SIDECAR_SUFFIXES:
+            if low.endswith(sfx):
+                stripped = Path(s[: -len(sfx)])
+                break
+        candidates.append(base)
+        candidates.append(stripped)
+        for sfx in _SQLITE_SIDECAR_SUFFIXES:
+            candidates.append(Path(str(stripped) + sfx))
+            candidates.append(Path(str(base) + sfx))
+    return candidates
+
+
+def _is_sqlite_file_or_path(path: Path) -> bool:
+    for candidate in (Path(path), Path(path).resolve(strict=False)):
+        low = str(candidate).lower()
+        if any(low.endswith(sfx) for sfx in _SQLITE_SIDECAR_SUFFIXES):
+            return True
+        if candidate.suffix.lower() in _REPORT_FORBIDDEN_SUFFIXES:
+            return True
+        try:
+            if candidate.is_file():
+                with candidate.open("rb") as fh:
+                    if fh.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC:
+                        return True
+        except OSError:
+            pass
+    return False
+
+
+def _paths_same_target(a: Path, b: Path) -> bool:
+    if _canonical_path_keys(a) & _canonical_path_keys(b):
+        return True
+    try:
+        if a.exists() and b.exists() and os.path.samefile(a, b):
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _is_under_dir(path: Path, directory: Path) -> bool:
+    dir_keys = _canonical_path_keys(directory)
+    for k in _canonical_path_keys(path):
+        for dk in dir_keys:
+            if k == dk or k.startswith(dk.rstrip("\\/") + os.sep):
+                return True
+    return False
+
+
+def _is_protected_repo_path(path: Path, *, allow_default_ledger: bool = False) -> bool:
+    for pdir in _PROTECTED_REPO_DIRS:
+        if _is_under_dir(path, pdir):
+            return True
+    protected_dbs: list[Path] = list(_PROTECTED_REPO_DBS)
+    if not allow_default_ledger:
+        protected_dbs.append(DEFAULT_LEDGER_PATH)
+    for pdb in protected_dbs:
+        for fam in _expand_sqlite_family(pdb):
+            if _paths_same_target(path, fam):
+                return True
+    return False
+
+
+def validate_output_paths(
+    *,
+    output_paths: Mapping[str, Path],
+    input_paths: Sequence[Path | str] = (),
+    allow_sqlite_output: bool = False,
+    out_dir: Path | None = None,
+) -> dict[str, Path]:
+    """Validate all output paths before opening/writing any file (anti-overwrite & SQLite guard)."""
+    if out_dir is not None:
+        od = Path(out_dir)
+        if _is_protected_repo_path(od, allow_default_ledger=allow_sqlite_output):
+            raise ValueError("输出目录命中受保护路径，已拒绝写入")
+        if od.exists() and not od.is_dir():
+            raise ValueError("输出目录参数指向已存在的普通文件，已拒绝写入")
+
+    protected_inputs: list[Path] = []
+    protected_keys: set[str] = set()
+    for raw_in in input_paths:
+        if raw_in is None:
+            continue
+        p_in = Path(raw_in)
+        for fam in _expand_sqlite_family(p_in):
+            protected_inputs.append(fam)
+            protected_keys.update(_canonical_path_keys(fam))
+
+    resolved_outputs: dict[str, Path] = {}
+    seen_outputs: list[tuple[str, Path]] = []
+    for label, raw_out in output_paths.items():
+        p_out = Path(raw_out)
+        if (p_out.exists() and p_out.is_dir()) or (
+            p_out.is_symlink() and p_out.resolve(strict=False).exists() and p_out.resolve(strict=False).is_dir()
+        ):
+            raise ValueError(f"输出目标 ({label}) 指向目录，已拒绝写入")
+        if _is_protected_repo_path(p_out, allow_default_ledger=allow_sqlite_output):
+            raise ValueError(f"输出目标 ({label}) 命中受保护路径，已拒绝写入")
+        if not allow_sqlite_output and _is_sqlite_file_or_path(p_out):
+            raise ValueError(f"输出目标 ({label}) 指向 SQLite 数据库或附属文件，已拒绝写入")
+
+        out_keys = _canonical_path_keys(p_out)
+        if out_keys & protected_keys:
+            raise ValueError(f"输出目标 ({label}) 与输入文件或 SQLite 附属文件重合，已拒绝自覆盖")
+        for p_in in protected_inputs:
+            if _paths_same_target(p_out, p_in):
+                raise ValueError(f"输出目标 ({label}) 与输入文件或 SQLite 附属文件重合，已拒绝自覆盖")
+
+        for prev_label, prev_path in seen_outputs:
+            if _paths_same_target(p_out, prev_path):
+                raise ValueError(f"输出目标 ({label}) 与 ({prev_label}) 指向同一路径，已拒绝重名覆盖")
+
+        seen_outputs.append((label, p_out))
+        resolved_outputs[label] = p_out
+    return resolved_outputs
 
 
 _STRICT_INT_RE = re.compile(r"^[+-]?\d+$")
@@ -196,29 +647,29 @@ _MIN_SQLITE_INT = -(1 << 63)
 
 def _validate_positive_float(val: Any, field: str) -> float:
     if isinstance(val, bool) or val is None:
-        raise ValueError(f"{field} 必须为正数: {val}")
+        raise ValueError(f"{field} 必须为正数")
     if isinstance(val, str) and not val.strip():
-        raise ValueError(f"{field} 必须为正数: {val}")
+        raise ValueError(f"{field} 必须为正数")
     try:
         num = float(val)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} 必须为正数: {val}") from exc
+        raise ValueError(f"{field} 必须为正数") from exc
     if not math.isfinite(num) or num <= 0:
-        raise ValueError(f"{field} 必须为正数: {val}")
+        raise ValueError(f"{field} 必须为正数")
     return num
 
 
 def _validate_non_negative_float(val: Any, field: str) -> float:
     if isinstance(val, bool) or val is None:
-        raise ValueError(f"{field} 不能为负或非有限值: {val}")
+        raise ValueError(f"{field} 不能为负或非有限值")
     if isinstance(val, str) and not val.strip():
-        raise ValueError(f"{field} 不能为负或非有限值: {val}")
+        raise ValueError(f"{field} 不能为负或非有限值")
     try:
         num = float(val)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} 不能为负或非有限值: {val}") from exc
+        raise ValueError(f"{field} 不能为负或非有限值") from exc
     if not math.isfinite(num) or num < 0:
-        raise ValueError(f"{field} 不能为负或非有限值: {val}")
+        raise ValueError(f"{field} 不能为负或非有限值")
     return num
 
 
@@ -231,20 +682,20 @@ def _parse_strict_int(
 ) -> int:
     """Strictly parse an integer without silently truncating floats or accepting bools/sci-notation."""
     if isinstance(val, bool) or val is None:
-        raise ValueError(f"{field} 必须为严格整数: {val}")
+        raise ValueError(f"{field} 必须为严格整数")
     if isinstance(val, int):
         num = val
     elif isinstance(val, str):
         text = val.strip()
         if not text or not _STRICT_INT_RE.fullmatch(text):
-            raise ValueError(f"{field} 必须为严格整数: {val}")
+            raise ValueError(f"{field} 必须为严格整数")
         num = int(text)
     else:
-        raise ValueError(f"{field} 必须为严格整数: {val}")
+        raise ValueError(f"{field} 必须为严格整数")
     if num < _MIN_SQLITE_INT or num > max_value:
-        raise ValueError(f"{field} 超出允许范围: {val}")
+        raise ValueError(f"{field} 超出允许范围")
     if min_value is not None and num < min_value:
-        raise ValueError(f"{field} 不能小于 {min_value}: {val}")
+        raise ValueError(f"{field} 不能小于 {min_value}")
     return num
 
 
@@ -273,6 +724,42 @@ class PaperReferenceOrder:
     rule_version: int | None = None
     origin_order_key: str = ""
     fill_seq: int = 0
+    limit_price: float | None = None
+
+    @property
+    def paper_fill_price(self) -> float:
+        return self.paper_price
+
+    def validated(self) -> "PaperReferenceOrder":
+        td = _validate_iso_day(self.trade_day)
+        sid = _validate_strategy_id(self.strategy_id)
+        cd = _validate_code(self.code)
+        sd = _validate_side(self.side)
+        act = _validate_paper_action(self.paper_action)
+        p_price = _validate_positive_float(self.paper_price, "paper_price")
+        p_shares = _parse_strict_int(self.paper_shares, "paper_shares", min_value=1)
+        p_fee = None if self.paper_fee is None else _validate_non_negative_float(self.paper_fee, "paper_fee")
+        l_price = None if self.limit_price is None else _validate_positive_float(self.limit_price, "limit_price")
+        rv = _optional_int(self.rule_version, "rule_version", min_value=0)
+        fseq = _parse_strict_int(self.fill_seq, "fill_seq", min_value=0)
+        return PaperReferenceOrder(
+            import_key=str(self.import_key or "").strip(),
+            trade_day=td,
+            batch_id=str(self.batch_id or "").strip(),
+            strategy_id=sid,
+            rule_version=rv,
+            code=cd,
+            side=sd,
+            paper_action=act,
+            origin_order_key=str(self.origin_order_key or "").strip(),
+            fill_seq=fseq,
+            paper_price=round(p_price, 6),
+            paper_shares=p_shares,
+            paper_fee=round(p_fee, 4) if p_fee is not None else None,
+            source_kind=str(self.source_kind or "").strip(),
+            imported_at=str(self.imported_at or "").strip(),
+            limit_price=round(l_price, 6) if l_price is not None else None,
+        )
 
     def identity_tuple(self) -> tuple[str, str, str, int | None, str, str, str, int]:
         return (
@@ -291,23 +778,27 @@ class PaperReferenceOrder:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "PaperReferenceOrder":
+        pp = raw.get("paper_price") if raw.get("paper_price") is not None else raw.get("paper_fill_price")
+        lp = raw.get("limit_price")
+        code_raw = raw.get("code") if raw.get("code") is not None else raw.get("symbol")
         return cls(
             import_key=str(raw["import_key"]),
             trade_day=str(raw["trade_day"]),
             batch_id=str(raw.get("batch_id") or ""),
             strategy_id=str(raw["strategy_id"]),
             rule_version=_optional_int(raw.get("rule_version"), "rule_version", min_value=0),
-            code=str(raw["code"]),
+            code=str(code_raw or ""),
             side=str(raw["side"]),
             paper_action=str(raw["paper_action"]),
             origin_order_key=str(raw.get("origin_order_key") or ""),
             fill_seq=0 if raw.get("fill_seq") in (None, "") else _parse_strict_int(raw["fill_seq"], "fill_seq", min_value=0),
-            paper_price=_validate_positive_float(raw["paper_price"], "paper_price"),
+            paper_price=_validate_positive_float(pp, "paper_price"),
             paper_shares=_parse_strict_int(raw["paper_shares"], "paper_shares", min_value=1),
             paper_fee=None if raw.get("paper_fee") in (None, "") else _validate_non_negative_float(raw["paper_fee"], "paper_fee"),
             source_kind=str(raw.get("source_kind") or ""),
             imported_at=str(raw.get("imported_at") or ""),
-        )
+            limit_price=None if lp in (None, "") else _validate_positive_float(lp, "limit_price"),
+        ).validated()
 
 
 @dataclass(frozen=True)
@@ -332,29 +823,31 @@ class ExecutionRecord:
     origin_order_key: str = ""
     fill_seq: int | None = None
     ref_import_key: str = ""
+    limit_price: float | None = None
+
+    @property
+    def paper_fill_price(self) -> float:
+        return self.paper_price
 
     def normalized(self) -> "ExecutionRecord":
         td = _validate_iso_day(self.trade_day)
-        sid = str(self.strategy_id or "").strip()
-        if not sid:
-            raise ValueError("strategy_id 不能为空")
+        sid = _validate_strategy_id(self.strategy_id)
         code = _validate_code(self.code)
-        side = str(self.side or "").strip().lower()
-        if side not in VALID_SIDES:
-            raise ValueError(f"side 必须为 buy 或 sell: {self.side}")
-        action = str(self.paper_action or "").strip()
-        if not action:
-            raise ValueError("paper_action 不能为空")
+        side = _validate_side(self.side)
+        action = _validate_paper_action(self.paper_action)
         p_price = _validate_positive_float(self.paper_price, "paper_price")
         p_shares = _parse_strict_int(self.paper_shares, "paper_shares", min_value=1)
-        status = str(self.actual_status or "").strip().lower()
-        if status not in VALID_ACTUAL_STATUSES:
-            raise ValueError(f"actual_status 无效: {self.actual_status}")
+        status = _validate_actual_status(self.actual_status)
         a_shares = _parse_strict_int(self.actual_shares, "actual_shares", min_value=0)
         a_fee = _validate_non_negative_float(self.actual_fee, "actual_fee")
         p_fee = (
             _validate_non_negative_float(self.paper_fee, "paper_fee")
             if self.paper_fee is not None
+            else None
+        )
+        l_price = (
+            _validate_positive_float(self.limit_price, "limit_price")
+            if self.limit_price is not None
             else None
         )
         rv = _optional_int(self.rule_version, "rule_version", min_value=0)
@@ -386,9 +879,10 @@ class ExecutionRecord:
         created = str(self.created_at or "").strip() or _now_iso()
         rid = str(self.record_id or "").strip()
         if not rid:
+            lp_part = "" if l_price is None else f"|lp={l_price:.6f}"
             seed = (
                 f"{td}|{bid}|{sid}|{rv}|{code}|{side}|{action}|{ook}|{fseq}|{rik}|"
-                f"{p_price:.6f}|{p_shares}|{status}|{a_price}|{a_shares}|{a_fee:.4f}|{created}|{clean_note}"
+                f"{p_price:.6f}|{p_shares}|{status}|{a_price}|{a_shares}|{a_fee:.4f}|{created}|{clean_note}{lp_part}"
             )
             rid = "ed-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
         return ExecutionRecord(
@@ -412,6 +906,7 @@ class ExecutionRecord:
             paper_fee=round(p_fee, 4) if p_fee is not None else None,
             record_id=rid,
             created_at=created,
+            limit_price=round(l_price, 6) if l_price is not None else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -422,18 +917,21 @@ class ExecutionRecord:
         ap = raw.get("actual_price")
         pf = raw.get("paper_fee")
         af = raw.get("actual_fee", 0.0)
+        pp = raw.get("paper_price") if raw.get("paper_price") is not None else raw.get("paper_fill_price")
+        lp = raw.get("limit_price")
+        code_raw = raw.get("code") if raw.get("code") is not None else raw.get("symbol")
         return cls(
             trade_day=str(raw["trade_day"]),
             batch_id=str(raw.get("batch_id") or ""),
             strategy_id=str(raw["strategy_id"]),
             rule_version=_optional_int(raw.get("rule_version"), "rule_version", min_value=0),
-            code=str(raw["code"]),
+            code=str(code_raw or ""),
             side=str(raw["side"]),
             paper_action=str(raw["paper_action"]),
             origin_order_key=str(raw.get("origin_order_key") or ""),
             fill_seq=_optional_int(raw.get("fill_seq"), "fill_seq", min_value=0),
             ref_import_key=str(raw.get("ref_import_key") or ""),
-            paper_price=_validate_positive_float(raw["paper_price"], "paper_price"),
+            paper_price=_validate_positive_float(pp, "paper_price"),
             paper_shares=_parse_strict_int(raw["paper_shares"], "paper_shares", min_value=1),
             actual_status=str(raw["actual_status"]),
             actual_price=None if ap in (None, "") else (ap if isinstance(ap, bool) or ap in (0, 0.0) else _validate_positive_float(ap, "actual_price")),
@@ -443,6 +941,7 @@ class ExecutionRecord:
             paper_fee=None if pf in (None, "") else _validate_non_negative_float(pf, "paper_fee"),
             record_id=str(raw.get("record_id", "")),
             created_at=str(raw.get("created_at", "")),
+            limit_price=None if lp in (None, "") else _validate_positive_float(lp, "limit_price"),
         ).normalized()
 
 
@@ -454,17 +953,42 @@ class DeviationThresholds:
     max_partial_fill_ratio: float = 0.25
     max_chased_order_rate: float = 0.20
     max_annualized_drag_bps: float = 200.0
+    wrong_price_bps: float = DEFAULT_WRONG_PRICE_BPS
+
+
+def _to_decimal_exact(val: Any, field: str) -> Decimal:
+    if isinstance(val, bool) or val is None:
+        raise ValueError(f"{field} 必须为有限数值")
+    if isinstance(val, Decimal):
+        if not val.is_finite():
+            raise ValueError(f"{field} 必须为有限数值")
+        return val
+    try:
+        dec = Decimal(str(val).strip())
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{field} 必须为有限数值") from exc
+    if not dec.is_finite():
+        raise ValueError(f"{field} 必须为有限数值")
+    return dec
+
+
+def _directional_slippage_bps_decimal(
+    side: str, paper_price: float, actual_price: float | None
+) -> Decimal | None:
+    if actual_price is None or paper_price <= 0 or actual_price <= 0:
+        return None
+    sd = _validate_side(side)
+    p = _to_decimal_exact(paper_price, "paper_price")
+    a = _to_decimal_exact(actual_price, "actual_price")
+    if sd == "buy":
+        return ((a - p) / p) * Decimal("10000")
+    return ((p - a) / p) * Decimal("10000")
 
 
 def directional_slippage_bps(side: str, paper_price: float, actual_price: float | None) -> float | None:
     """Return directional slippage in bps (`+` = worse than paper, `-` = better than paper)."""
-    if actual_price is None or paper_price <= 0 or actual_price <= 0:
-        return None
-    if side == "buy":
-        return ((actual_price - paper_price) / paper_price) * 10_000.0
-    if side == "sell":
-        return ((paper_price - actual_price) / paper_price) * 10_000.0
-    raise ValueError(f"未知方向: {side}")
+    dec = _directional_slippage_bps_decimal(side, paper_price, actual_price)
+    return float(dec) if dec is not None else None
 
 
 def _is_jsonl_path(path: Path) -> bool:
@@ -472,13 +996,14 @@ def _is_jsonl_path(path: Path) -> bool:
 
 
 def _ensure_sqlite_columns(db: sqlite3.Connection) -> None:
-    """Non-destructive migration adding P0-03 correlation columns to older local SQLite ledgers."""
+    """Non-destructive migration adding P0-03 correlation & limit_price columns to older local SQLite ledgers."""
     migrations = {
         "paper_reference_orders": (
             ("batch_id", "TEXT NOT NULL DEFAULT ''"),
             ("rule_version", "INTEGER"),
             ("origin_order_key", "TEXT NOT NULL DEFAULT ''"),
             ("fill_seq", "INTEGER NOT NULL DEFAULT 0"),
+            ("limit_price", "REAL"),
         ),
         "execution_records": (
             ("batch_id", "TEXT NOT NULL DEFAULT ''"),
@@ -486,6 +1011,7 @@ def _ensure_sqlite_columns(db: sqlite3.Connection) -> None:
             ("origin_order_key", "TEXT NOT NULL DEFAULT ''"),
             ("fill_seq", "INTEGER"),
             ("ref_import_key", "TEXT NOT NULL DEFAULT ''"),
+            ("limit_price", "REAL"),
         ),
     }
     for table, col_defs in migrations.items():
@@ -497,7 +1023,110 @@ def _ensure_sqlite_columns(db: sqlite3.Connection) -> None:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}")
 
 
+_DEVIATION_LEDGER_TABLES = frozenset({"paper_reference_orders", "execution_records"})
+_SIM_SOURCE_TOKENS = ("simulat", "synthetic", "sim-proto", "sim_proto", "demo", "模拟", "合成", "演示", "仿真")
+_SIM_FLAG_KEYS = frozenset({"simulated", "is_simulated", "synthetic", "is_synthetic", "demo", "is_demo"})
+_SIM_MODE_KEYS = frozenset({"mode", "source", "source_mode", "data_mode", "kind", "origin", "source_kind", "ledger_mode"})
+
+
+def _assert_deviation_ledger_target(path: Path) -> None:
+    """Identify an existing SQLite target BEFORE any write; refuse forward/foreign databases."""
+    p = Path(path)
+    if not p.exists():
+        return
+    if p.is_dir():
+        raise ValueError("目标台账路径指向目录，已拒绝写入")
+    try:
+        if p.stat().st_size == 0:
+            return
+        with p.open("rb") as fh:
+            head = fh.read(len(_SQLITE_MAGIC))
+    except OSError as exc:
+        raise ValueError("目标台账无法读取，已拒绝写入") from exc
+    if head != _SQLITE_MAGIC:
+        raise ValueError("目标文件不是 SQLite 偏差台账，已拒绝写入")
+    try:
+        with closing(sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as probe:
+            names = {
+                str(r[0])
+                for r in probe.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+    except sqlite3.Error as exc:
+        raise ValueError("目标数据库无法识别为偏差台账，已拒绝写入") from exc
+    if any(n.lower().startswith("forward_") for n in names):
+        raise ValueError("目标数据库为前瞻/纸面前瞻台账，禁止作为偏差台账使用或写入")
+    if names - _DEVIATION_LEDGER_TABLES:
+        raise ValueError("目标数据库含非偏差台账数据表，已拒绝写入")
+
+
+def _has_sim_token(value: Any) -> bool:
+    low = str(value or "").lower()
+    return any(tok in low for tok in _SIM_SOURCE_TOKENS)
+
+
+def _flag_truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value == 1
+    return str(value or "").strip().lower() in {"true", "1", "yes", "y", "on"}
+
+
+def _json_has_sim_marker(obj: Any, *, depth: int = 0) -> bool:
+    """Structured simulated-source detection on parsed JSON (flags, mode-like keys, demo batch ids)."""
+    if depth > 8:
+        return True
+    if isinstance(obj, Mapping):
+        for key, val in obj.items():
+            k = str(key).strip().lower()
+            if k in _SIM_FLAG_KEYS and _flag_truthy(val):
+                return True
+            if k in _SIM_MODE_KEYS and isinstance(val, str) and _has_sim_token(val):
+                return True
+            if k == "batch_id" and _is_demo_synthetic_batch(str(val or "")):
+                return True
+            if _json_has_sim_marker(val, depth=depth + 1):
+                return True
+        return False
+    if isinstance(obj, list):
+        return any(_json_has_sim_marker(v, depth=depth + 1) for v in obj)
+    return False
+
+
+def _json_text_has_sim_marker(raw: Any) -> bool:
+    txt = str(raw or "")
+    if not txt.strip():
+        return False
+    try:
+        return _json_has_sim_marker(json.loads(txt))
+    except (json.JSONDecodeError, ValueError):
+        return _has_sim_token(txt)
+
+
+def _sqlite_source_is_simulated(db: sqlite3.Connection) -> bool:
+    """Verify from the input database itself whether it is a simulated/synthetic forward ledger."""
+    tables = {str(r[0]) for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "forward_runs" in tables and any(
+        _has_sim_token(r[0]) for r in db.execute("SELECT note FROM forward_runs").fetchall()
+    ):
+        return True
+    if "forward_market_snapshots" in tables and any(
+        _has_sim_token(r[0]) or _json_text_has_sim_marker(r[1])
+        for r in db.execute("SELECT source_summary, metadata_json FROM forward_market_snapshots").fetchall()
+    ):
+        return True
+    if "forward_batches" in tables and any(
+        _json_text_has_sim_marker(r[0]) or _is_demo_synthetic_batch(str(r[1] or ""))
+        for r in db.execute("SELECT rules_json, batch_id FROM forward_batches").fetchall()
+    ):
+        return True
+    return False
+
+
 def init_sqlite_ledger(path: Path) -> sqlite3.Connection:
+    _assert_deviation_ledger_target(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=15)
     db.row_factory = sqlite3.Row
@@ -533,9 +1162,9 @@ def append_record(ledger_path: Path, record: ExecutionRecord) -> ExecutionRecord
                 """INSERT INTO execution_records(
                     record_id, trade_day, batch_id, strategy_id, rule_version, code, side,
                     paper_action, origin_order_key, fill_seq, ref_import_key,
-                    paper_price, paper_shares, paper_fee, actual_status,
+                    paper_price, paper_shares, paper_fee, limit_price, actual_status,
                     actual_price, actual_shares, actual_fee, note, created_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     rec.record_id,
                     rec.trade_day,
@@ -551,6 +1180,7 @@ def append_record(ledger_path: Path, record: ExecutionRecord) -> ExecutionRecord
                     rec.paper_price,
                     rec.paper_shares,
                     rec.paper_fee,
+                    rec.limit_price,
                     rec.actual_status,
                     rec.actual_price,
                     rec.actual_shares,
@@ -588,6 +1218,7 @@ def load_records(
                 continue
             out.append(ExecutionRecord.from_dict(raw))
     else:
+        _assert_deviation_ledger_target(ledger_path)
         uri = ledger_path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
             db.row_factory = sqlite3.Row
@@ -603,6 +1234,7 @@ def load_records(
                 ("origin_order_key", "'' AS origin_order_key"),
                 ("fill_seq", "NULL AS fill_seq"),
                 ("ref_import_key", "'' AS ref_import_key"),
+                ("limit_price", "NULL AS limit_price"),
             ]
             select_opt = ", ".join(c if c in cols else fallback for c, fallback in opt_cols)
             for row in db.execute(
@@ -655,6 +1287,7 @@ def load_paper_references(
                     seen.add(ref.import_key)
                     out.append(ref)
     else:
+        _assert_deviation_ledger_target(ledger_path)
         uri = ledger_path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
             db.row_factory = sqlite3.Row
@@ -669,6 +1302,7 @@ def load_paper_references(
                 ("rule_version", "NULL AS rule_version"),
                 ("origin_order_key", "'' AS origin_order_key"),
                 ("fill_seq", "0 AS fill_seq"),
+                ("limit_price", "NULL AS limit_price"),
             ]
             select_opt = ", ".join(c if c in cols else fallback for c, fallback in opt_cols)
             for row in db.execute(
@@ -745,7 +1379,7 @@ def parse_paper_orders_from_source(
 ) -> list[PaperReferenceOrder]:
     """Read-only parser extracting paper orders/fills with full per-order identity & top-level inheritance."""
     if not source_path.is_file():
-        raise FileNotFoundError(f"找不到纸面输入文件: {source_path.name}")
+        raise FileNotFoundError("找不到指定的纸面输入文件")
 
     suffix = source_path.suffix.lower()
     kind = source_kind
@@ -767,11 +1401,48 @@ def parse_paper_orders_from_source(
         seq_counters[bucket] = cur + 1
         return cur
 
+    sim_source = False
     if kind in {"sqlite_settlements", "sqlite_plans"}:
         uri = source_path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
             db.row_factory = sqlite3.Row
+            sim_source = _sqlite_source_is_simulated(db)
             if kind == "sqlite_settlements":
+                has_plans_tbl = (
+                    db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forward_plans'").fetchone()
+                    is not None
+                )
+                plan_limits: dict[tuple[str, str, str, int | None, str, str], list[tuple[str, float]]] = {}
+                if has_plans_tbl:
+                    p_cols = {r["name"] for r in db.execute("PRAGMA table_info(forward_plans)").fetchall()}
+                    p_rv_expr = "rule_version" if "rule_version" in p_cols else "NULL AS rule_version"
+                    for prow in db.execute(
+                        f"SELECT plan_key, target_day, strategy_id, {p_rv_expr}, code, orders_json FROM forward_plans"
+                    ).fetchall():
+                        try:
+                            p_orders = json.loads(str(prow["orders_json"] or "[]"))
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(p_orders, list):
+                            continue
+                        p_bid = _extract_batch_from_storage_key(str(prow["plan_key"]))
+                        p_rv = _optional_int(prow["rule_version"])
+                        p_td = str(prow["target_day"])
+                        p_sid = str(prow["strategy_id"])
+                        p_cd = str(prow["code"])
+                        for pod in p_orders:
+                            if not isinstance(pod, Mapping):
+                                continue
+                            pact = str(pod.get("action") or "").strip()
+                            if pact not in {"limit_buy", "limit_sell"} or pod.get("price") in (None, ""):
+                                continue
+                            try:
+                                lp_val = _validate_positive_float(pod["price"], "limit_price")
+                            except ValueError:
+                                continue
+                            reason = str(pod.get("reason") or "").strip()
+                            plan_limits.setdefault((p_bid, p_td, p_sid, p_rv, p_cd, pact), []).append((reason, lp_val))
+
                 cols = {r["name"] for r in db.execute("PRAGMA table_info(forward_settlements)").fetchall()}
                 rv_expr = "rule_version" if "rule_version" in cols else "NULL AS rule_version"
                 rows = db.execute(
@@ -786,22 +1457,41 @@ def parse_paper_orders_from_source(
                     settle_key = str(row["settle_key"])
                     b_id = _extract_batch_from_storage_key(settle_key)
                     r_ver = _optional_int(row["rule_version"])
-                    td = str(row["target_day"])
-                    sid = str(row["strategy_id"])
-                    cd = str(row["code"])
+                    td = _validate_iso_day(str(row["target_day"]))
+                    sid = _validate_strategy_id(str(row["strategy_id"]))
+                    cd = _validate_code(str(row["code"]))
                     for fill in fills:
                         if not isinstance(fill, Mapping):
                             raise ValueError("纸面成交明细格式错误")
-                        side = str(fill.get("side", "")).lower()
-                        if side not in VALID_SIDES:
-                            raise ValueError("纸面成交方向无效")
+                        side = _validate_side(str(fill.get("side", "")))
                         shares = _parse_strict_int(fill.get("shares"), "shares", min_value=1)
-                        price = _validate_positive_float(fill.get("price"), "price")
-                        action = str(
-                            fill.get("action")
-                            or _infer_action_from_note(side, str(fill.get("note", "")), str(fill.get("order_kind", "")))
+                        price_raw = (
+                            fill.get("paper_fill_price")
+                            if fill.get("paper_fill_price") is not None
+                            else fill.get("price")
                         )
+                        price = _validate_positive_float(price_raw, "price")
+                        raw_action = fill.get("action")
+                        if raw_action is not None and str(raw_action).strip():
+                            action = _validate_paper_action(str(raw_action))
+                        else:
+                            action = _validate_paper_action(
+                                _infer_action_from_note(side, str(fill.get("note", "")), str(fill.get("order_kind", "")))
+                            )
                         fee_val = fill.get("fee")
+                        lp_raw = fill.get("limit_price")
+                        limit_price: float | None = None
+                        if lp_raw not in (None, ""):
+                            limit_price = round(_validate_positive_float(lp_raw, "limit_price"), 6)
+                        elif action in {"limit_buy", "limit_sell"}:
+                            cands = plan_limits.get((b_id, td, sid, r_ver, cd, action), [])
+                            if len(cands) == 1:
+                                limit_price = round(cands[0][1], 6)
+                            elif len(cands) > 1:
+                                fill_note = str(fill.get("note") or "").strip()
+                                matched_lps = [lp for reason, lp in cands if reason and reason == fill_note]
+                                if len(matched_lps) == 1:
+                                    limit_price = round(matched_lps[0], 6)
                         fseq = _next_seq(b_id, sid, r_ver, td, cd, side, settle_key)
                         orders.append(
                             PaperReferenceOrder(
@@ -830,7 +1520,8 @@ def parse_paper_orders_from_source(
                                 paper_fee=round(_validate_non_negative_float(fee_val, "fee"), 4) if fee_val is not None else None,
                                 source_kind="sqlite_settlements",
                                 imported_at=imported_at,
-                            )
+                                limit_price=limit_price,
+                            ).validated()
                         )
             else:
                 cols = {r["name"] for r in db.execute("PRAGMA table_info(forward_plans)").fetchall()}
@@ -846,21 +1537,23 @@ def parse_paper_orders_from_source(
                     b_id = _extract_batch_from_storage_key(plan_key)
                     r_ver = _optional_int(row["rule_version"])
                     sig_c = row["signal_close"]
-                    td = str(row["target_day"])
-                    sid = str(row["strategy_id"])
-                    cd = str(row["code"])
+                    td = _validate_iso_day(str(row["target_day"]))
+                    sid = _validate_strategy_id(str(row["strategy_id"]))
+                    cd = _validate_code(str(row["code"]))
                     for od in plan_orders:
                         if not isinstance(od, Mapping):
                             continue
-                        action = str(od.get("action") or "")
+                        action = str(od.get("action") or "").strip()
                         if action in {"open_buy", "limit_buy"}:
                             side = "buy"
                         elif action in {"open_sell", "limit_sell", "stop_sell"}:
                             side = "sell"
                         else:
                             continue
+                        explicit_limit = od.get("price") is not None and action in {"limit_buy", "limit_sell"}
                         price = (_validate_positive_float(sig_c, "signal_close") if od.get("price") is None
                                  else _validate_positive_float(od["price"], "price"))
+                        limit_price = round(price, 6) if explicit_limit else None
                         if od.get("shares") is not None:
                             shares = _parse_strict_int(od["shares"], "shares", min_value=0)
                         elif od.get("budget_yuan") is not None:
@@ -898,7 +1591,8 @@ def parse_paper_orders_from_source(
                                 paper_fee=estimate_paper_fee(price * shares, side, cd),
                                 source_kind="sqlite_plans",
                                 imported_at=imported_at,
-                            )
+                                limit_price=limit_price,
+                            ).validated()
                         )
     elif kind == "jsonl":
         for line in source_path.read_text(encoding="utf-8-sig").splitlines():
@@ -906,9 +1600,11 @@ def parse_paper_orders_from_source(
             if not stripped:
                 continue
             item = json.loads(stripped)
+            sim_source = sim_source or _json_has_sim_marker(item)
             _append_json_order_item(orders, item, "jsonl", imported_at, seq_counters)
     else:
         parsed = json.loads(source_path.read_text(encoding="utf-8-sig"))
+        sim_source = _json_has_sim_marker(parsed)
         if isinstance(parsed, list):
             for item in parsed:
                 _append_json_order_item(orders, item, "json_list", imported_at, seq_counters)
@@ -961,6 +1657,10 @@ def parse_paper_orders_from_source(
         else:
             raise ValueError("不支持的 JSON 顶层格式")
 
+    if sim_source:
+        # Source authenticity is verified from the input itself, never from a caller-declared mode
+        orders = [dataclasses.replace(od, source_kind="demo_synthetic") for od in orders]
+
     return [
         od
         for od in orders
@@ -988,17 +1688,14 @@ def _append_json_order_item(
     if not td_raw:
         return
     td = _validate_iso_day(str(td_raw))
-    sid = str(
-        item.get("strategy_id")
-        or item.get("strategy")
-        or dflt.get("strategy_id")
-        or "UNKNOWN"
-    ).strip()
+    sid_raw = item.get("strategy_id") or item.get("strategy") or dflt.get("strategy_id") or ""
+    sid = _validate_strategy_id(str(sid_raw))
     rv_raw = item.get("rule_version") if item.get("rule_version") is not None else item.get("version")
     r_ver = _optional_int(rv_raw if rv_raw is not None else dflt.get("rule_version"))
     b_id = str(item.get("batch_id") or dflt.get("batch_id") or "").strip()
 
-    cd = _validate_code(str(item.get("code") or ""))
+    code_raw = item.get("code") if item.get("code") is not None else item.get("symbol")
+    cd = _validate_code(str(code_raw or ""))
     side = str(item.get("side") or "").strip().lower()
     order_kind = str(item.get("order_kind") or "").strip()
     action = str(item.get("paper_action") or item.get("action") or "").strip()
@@ -1011,10 +1708,23 @@ def _append_json_order_item(
             return
     if not action:
         action = _infer_action_from_note(side, str(item.get("note") or item.get("reason") or ""), order_kind)
-    price_raw = item.get("paper_price") if item.get("paper_price") is not None else (
-        item.get("price") if item.get("price") is not None else item.get("fill_price")
+    action = _validate_paper_action(action)
+    price_raw = (
+        item.get("paper_price")
+        if item.get("paper_price") is not None
+        else (
+            item.get("paper_fill_price")
+            if item.get("paper_fill_price") is not None
+            else (item.get("price") if item.get("price") is not None else item.get("fill_price"))
+        )
     )
     price = 0.0 if price_raw in (None, "") else _validate_non_negative_float(price_raw, "paper_price")
+    lp_raw = item.get("limit_price")
+    limit_price = (
+        round(_validate_positive_float(lp_raw, "limit_price"), 6)
+        if lp_raw not in (None, "")
+        else None
+    )
     shares_raw = item.get("paper_shares") if item.get("paper_shares") is not None else (
         item.get("shares") if item.get("shares") is not None else item.get("qty")
     )
@@ -1070,7 +1780,8 @@ def _append_json_order_item(
             paper_fee=round(_validate_non_negative_float(fee_raw, "paper_fee"), 4) if fee_raw not in (None, "") else None,
             source_kind=source_kind,
             imported_at=imported_at,
-        )
+            limit_price=limit_price,
+        ).validated()
     )
 
 
@@ -1086,6 +1797,11 @@ def import_paper_orders(
     batch_id: str | None = None,
 ) -> dict[str, int]:
     """Idempotently import paper reference orders into ledger (0 duplicates on re-import, preserves manual records)."""
+    validate_output_paths(
+        output_paths={"ledger": ledger_path},
+        input_paths=(source_path,),
+        allow_sqlite_output=True,
+    )
     orders = parse_paper_orders_from_source(
         source_path,
         source_kind=source_kind,
@@ -1123,8 +1839,8 @@ def import_paper_orders(
                     """INSERT OR IGNORE INTO paper_reference_orders(
                         import_key, trade_day, batch_id, strategy_id, rule_version,
                         code, side, paper_action, origin_order_key, fill_seq,
-                        paper_price, paper_shares, paper_fee, source_kind, imported_at
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        paper_price, paper_shares, paper_fee, limit_price, source_kind, imported_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         od.import_key,
                         od.trade_day,
@@ -1139,6 +1855,7 @@ def import_paper_orders(
                         od.paper_price,
                         od.paper_shares,
                         od.paper_fee,
+                        od.limit_price,
                         od.source_kind,
                         od.imported_at,
                     ),
@@ -1179,7 +1896,7 @@ def _blank_to_none(val: Any) -> Any:
 
 def _load_raw_actual_rows(source: Path) -> list[dict[str, Any]]:
     if not source.is_file():
-        raise FileNotFoundError(f"找不到批量导入文件: {source.name}")
+        raise FileNotFoundError("找不到指定的批量导入文件")
     suffix = source.suffix.lower()
     if suffix == ".csv":
         with source.open("r", encoding="utf-8-sig", newline="") as fh:
@@ -1218,23 +1935,66 @@ def _load_raw_actual_rows(source: Path) -> list[dict[str, Any]]:
                 raise ValueError(f"第 {idx} 行不是对象")
             out.append({str(k).strip(): v for k, v in item.items()})
         return out
-    raise ValueError(f"不支持的文件格式: {suffix or '无扩展名'}（仅支持 .csv / .json / .jsonl）")
+    raise ValueError("不支持的批量导入文件格式（仅支持 .csv / .json / .jsonl）")
 
 
-def import_actual_records(
-    ledger_path: Path,
-    source: Path,
+def _lookup_reference_in_list(
+    references: Sequence[PaperReferenceOrder],
     *,
-    dry_run: bool = False,
-) -> dict[str, Any]:
-    """Validate and atomically batch-import manual execution records from CSV or JSON.
+    trade_day: str,
+    strategy_id: str,
+    code: str,
+    side: str,
+    paper_action: str | None = None,
+    batch_id: str | None = None,
+    rule_version: int | None = None,
+    origin_order_key: str | None = None,
+    fill_seq: int | None = None,
+    ref_import_key: str | None = None,
+    paper_price: float | None = None,
+    paper_shares: int | None = None,
+    raise_on_ambiguous: bool = False,
+) -> PaperReferenceOrder | None:
+    """In-memory reference lookup matching `lookup_paper_reference` semantics."""
+    candidates = [
+        r
+        for r in references
+        if r.trade_day == trade_day
+        and r.strategy_id == strategy_id
+        and r.code == code
+        and r.side == side
+        and (not paper_action or r.paper_action == paper_action)
+        and (not batch_id or r.batch_id == batch_id)
+        and (rule_version is None or r.rule_version == rule_version)
+        and (not origin_order_key or r.origin_order_key == origin_order_key)
+        and (fill_seq is None or r.fill_seq == fill_seq)
+        and (not ref_import_key or r.import_key == ref_import_key)
+        and (paper_price is None or math.isclose(r.paper_price, paper_price, abs_tol=1e-4))
+        and (paper_shares is None or r.paper_shares == paper_shares)
+    ]
+    if not candidates:
+        return None
+    if len(candidates) > 1 and raise_on_ambiguous:
+        desc = ", ".join(
+            f"{c.import_key}({c.paper_action}/seq={c.fill_seq}/{c.paper_shares}@{c.paper_price})"
+            for c in candidates[:5]
+        )
+        raise ValueError(
+            f"同日存在 {len(candidates)} 条匹配纸面参考单，请用 --ref-key / --fill-seq / --origin-order-key / --paper-action 精确指定: {desc}"
+        )
+    if len(candidates) != 1:
+        return None
+    return candidates[0]
 
-    Reuses exact 1-to-1 reference lookup, strict validation, and duplicate/conflict checks.
-    Fails closed (writes 0 rows) if any row has validation, ambiguity, or conflict errors.
-    """
+
+def validate_actual_records_against_references(
+    source: Path,
+    references: Sequence[PaperReferenceOrder],
+    *,
+    existing_records: Sequence[ExecutionRecord] = (),
+) -> dict[str, Any]:
+    """Validate CSV/JSON/JSONL actual records against an in-memory reference list (fail-closed)."""
     raw_rows = _load_raw_actual_rows(source)
-    existing_records = load_records(ledger_path)
-    existing_refs = load_paper_references(ledger_path)
     existing_sigs = {_record_identity_signature(r) for r in existing_records}
     existing_by_ref = {r.ref_import_key: r for r in existing_records if r.ref_import_key}
 
@@ -1248,11 +2008,16 @@ def import_actual_records(
         try:
             trade_day = str(_blank_to_none(row.get("trade_day")) or "").strip()
             strategy_id = str(_blank_to_none(row.get("strategy_id")) or "").strip()
-            code = str(_blank_to_none(row.get("code")) or "").strip()
+            code = str(_blank_to_none(row.get("code")) or _blank_to_none(row.get("symbol")) or "").strip()
             side = str(_blank_to_none(row.get("side")) or "").strip().lower()
             actual_status = str(_blank_to_none(row.get("actual_status")) or "").strip().lower()
             if not (trade_day and strategy_id and code and side and actual_status):
                 raise ValueError("缺少必填字段（trade_day/strategy_id/code/side/actual_status）")
+            trade_day = _validate_iso_day(trade_day)
+            strategy_id = _validate_strategy_id(strategy_id)
+            code = _validate_code(code)
+            side = _validate_side(side)
+            actual_status = _validate_actual_status(actual_status)
 
             batch_id = str(_blank_to_none(row.get("batch_id")) or "").strip()
             rv_raw = _blank_to_none(row.get("rule_version"))
@@ -1268,9 +2033,13 @@ def import_actual_records(
 
             paper_action = _blank_to_none(row.get("paper_action"))
             if paper_action is not None:
-                paper_action = str(paper_action).strip()
+                paper_action = _validate_paper_action(str(paper_action))
             pp_raw = _blank_to_none(row.get("paper_price"))
+            if pp_raw is None:
+                pp_raw = _blank_to_none(row.get("paper_fill_price"))
             paper_price = _validate_positive_float(pp_raw, "paper_price") if pp_raw is not None else None
+            lp_raw = _blank_to_none(row.get("limit_price"))
+            limit_price = _validate_positive_float(lp_raw, "limit_price") if lp_raw is not None else None
             ps_raw = _blank_to_none(row.get("paper_shares"))
             paper_shares = _parse_strict_int(ps_raw, "paper_shares", min_value=1) if ps_raw is not None else None
             pf_raw = _blank_to_none(row.get("paper_fee"))
@@ -1291,8 +2060,8 @@ def import_actual_records(
             actual_fee = _validate_non_negative_float(af_raw, "actual_fee") if af_raw is not None else 0.0
             note = str(_blank_to_none(row.get("note")) or "")
 
-            ref = lookup_paper_reference(
-                ledger_path,
+            ref = _lookup_reference_in_list(
+                references,
                 trade_day=trade_day,
                 strategy_id=strategy_id,
                 code=code,
@@ -1305,7 +2074,6 @@ def import_actual_records(
                 ref_import_key=ref_key or None,
                 paper_price=paper_price,
                 paper_shares=paper_shares,
-                prefer_unmatched=False,
                 raise_on_ambiguous=True,
             )
             if ref is None and (ref_key or origin_order_key or fill_seq is not None):
@@ -1316,6 +2084,8 @@ def import_actual_records(
                 paper_shares = paper_shares if paper_shares is not None else ref.paper_shares
                 if paper_fee is None:
                     paper_fee = ref.paper_fee
+                if limit_price is None:
+                    limit_price = ref.limit_price
                 batch_id = batch_id or ref.batch_id
                 if rule_version is None:
                     rule_version = ref.rule_version
@@ -1346,6 +2116,7 @@ def import_actual_records(
                 actual_shares=actual_shares,
                 actual_fee=actual_fee,
                 note=note,
+                limit_price=limit_price,
             ).normalized()
 
             sig = _record_identity_signature(rec)
@@ -1362,15 +2133,55 @@ def import_actual_records(
             if rec.ref_import_key:
                 batch_refs.add(rec.ref_import_key)
         except Exception as exc:
-            errors.append({"row": row_num, "error": sanitize_note(exc, max_len=160)})
+            errors.append({"row": row_num, "error": _safe_error_message(exc)})
 
     if not errors and to_insert and (
-        existing_refs or any(r.ref_import_key or r.origin_order_key or r.fill_seq is not None for r in to_insert)
+        references or any(r.ref_import_key or r.origin_order_key or r.fill_seq is not None for r in to_insert)
     ):
         try:
-            match_paper_references(existing_refs, [*existing_records, *to_insert])
+            match_paper_references(references, [*existing_records, *to_insert])
         except ValueError as exc:
-            errors.append({"row": 0, "error": sanitize_note(exc, max_len=160)})
+            errors.append({"row": 0, "error": _safe_error_message(exc)})
+
+    return {
+        "parsed": len(raw_rows),
+        "records": to_insert if not errors else [],
+        "validated": len(to_insert),
+        "skipped_duplicate": skipped_duplicate,
+        "errors": errors,
+        "ok": len(errors) == 0,
+    }
+
+
+def import_actual_records(
+    ledger_path: Path,
+    source: Path,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Validate and atomically batch-import manual execution records from CSV or JSON.
+
+    Reuses exact 1-to-1 reference lookup, strict validation, and duplicate/conflict checks.
+    Fails closed (writes 0 rows) if any row has validation, ambiguity, or conflict errors.
+    """
+    if not dry_run:
+        validate_output_paths(
+            output_paths={"ledger": ledger_path},
+            input_paths=(source,),
+            allow_sqlite_output=True,
+        )
+    existing_records = load_records(ledger_path)
+    existing_refs = load_paper_references(ledger_path)
+    check = validate_actual_records_against_references(
+        source,
+        existing_refs,
+        existing_records=existing_records,
+    )
+    to_insert: list[ExecutionRecord] = check["records"]
+    errors: list[dict[str, Any]] = check["errors"]
+    skipped_duplicate: int = check["skipped_duplicate"]
+    parsed_count: int = check["parsed"]
+    validated_count: int = check["validated"]
 
     inserted = 0
     if not dry_run and not errors and to_insert:
@@ -1414,16 +2225,16 @@ def import_actual_records(
                         """INSERT INTO execution_records(
                             record_id, trade_day, batch_id, strategy_id, rule_version, code, side,
                             paper_action, origin_order_key, fill_seq, ref_import_key,
-                            paper_price, paper_shares, paper_fee, actual_status,
+                            paper_price, paper_shares, paper_fee, limit_price, actual_status,
                             actual_price, actual_shares, actual_fee, note, created_at
-                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         [
                             (
                                 r.record_id, r.trade_day, r.batch_id, r.strategy_id, r.rule_version,
                                 r.code, r.side, r.paper_action, r.origin_order_key, r.fill_seq,
                                 r.ref_import_key, r.paper_price, r.paper_shares, r.paper_fee,
-                                r.actual_status, r.actual_price, r.actual_shares, r.actual_fee,
-                                r.note, r.created_at,
+                                r.limit_price, r.actual_status, r.actual_price, r.actual_shares,
+                                r.actual_fee, r.note, r.created_at,
                             )
                             for r in to_insert
                         ],
@@ -1432,8 +2243,8 @@ def import_actual_records(
 
     return {
         "dry_run": dry_run,
-        "parsed": len(raw_rows),
-        "validated": len(to_insert),
+        "parsed": parsed_count,
+        "validated": validated_count,
         "inserted": inserted,
         "skipped_duplicate": skipped_duplicate,
         "errors": errors,
@@ -1453,14 +2264,15 @@ def match_paper_references(
     -> legacy action/price/shares disambiguation, so orders NEVER collide or merge.
     """
     matched: dict[str, ExecutionRecord] = {}
-    if len({ref.import_key for ref in references}) != len(references):
+    validated_refs = [ref.validated() for ref in references]
+    if len({ref.import_key for ref in validated_refs}) != len(validated_refs):
         raise ValueError("参考单键重复")
     # Resolve against the original universe, never against a shrinking set.
     # Otherwise a second claim on A can silently consume B.
     for rec in records:
         explicit = bool(rec.ref_import_key or rec.origin_order_key or rec.fill_seq is not None)
         candidates = [
-            ref for ref in references
+            ref for ref in validated_refs
             if (not rec.ref_import_key or ref.import_key == rec.ref_import_key)
             and ref.trade_day == rec.trade_day and ref.strategy_id == rec.strategy_id
             and ref.code == rec.code and ref.side == rec.side
@@ -1480,7 +2292,7 @@ def match_paper_references(
             raise ValueError("同一参考单已被重复补录")
         matched[key] = rec
 
-    unrecorded = [ref for ref in references if ref.import_key not in matched]
+    unrecorded = [ref for ref in validated_refs if ref.import_key not in matched]
     return matched, unrecorded
 
 
@@ -1599,6 +2411,190 @@ def _percentile(values: Sequence[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
 
 
+def _iso_week_bounds(day_str: str) -> tuple[str, str, str]:
+    """Return `(week_id, week_start, week_end)` in ISO week notation (Monday..Sunday)."""
+    d = date.fromisoformat(day_str)
+    iso_year, iso_week, _ = d.isocalendar()
+    week_start = d - timedelta(days=d.weekday())
+    week_end = week_start + timedelta(days=6)
+    return f"{iso_year}-W{iso_week:02d}", week_start.isoformat(), week_end.isoformat()
+
+
+def _classify_price_anomalies(
+    rec: ExecutionRecord,
+    slippage_bps: float | None,
+    *,
+    wrong_price_bps: float | Decimal = DEFAULT_WRONG_PRICE_BPS,
+) -> tuple[bool, bool]:
+    """Return `(is_limit_breach, is_wrong_price)` using exact Decimal arithmetic.
+
+    - `is_limit_breach` strictly compares `actual_price` against `rec.limit_price` (NOT `paper_price`).
+      When `rec.limit_price is None`, limit breach is NEVER inferred (`False`).
+    - `is_wrong_price` uses exact Decimal cross-multiplication to judge the exact `wrong_price_bps`
+      (e.g. 50 bps) buy/sell boundary without binary floating-point rounding drift.
+    """
+    is_limit_breach = False
+    is_wrong_price = False
+    if rec.actual_status in EXECUTED_STATUSES and rec.actual_price is not None:
+        a_dec = _to_decimal_exact(rec.actual_price, "actual_price")
+        p_dec = _to_decimal_exact(rec.paper_price, "paper_price")
+        if rec.limit_price is not None and rec.paper_action != "stop_sell":
+            l_dec = _to_decimal_exact(rec.limit_price, "limit_price")
+            if rec.side == "buy" and a_dec > l_dec:
+                is_limit_breach = True
+            elif rec.side == "sell" and a_dec < l_dec:
+                is_limit_breach = True
+        thresh_dec = _to_decimal_exact(wrong_price_bps, "wrong_price_bps")
+        if thresh_dec <= 0:
+            raise ValueError("wrong_price_bps 必须为正数")
+        if p_dec > 0 and (abs(a_dec - p_dec) * Decimal("10000") >= thresh_dec * p_dec):
+            is_wrong_price = True
+    elif slippage_bps is not None:
+        thresh_dec = _to_decimal_exact(wrong_price_bps, "wrong_price_bps")
+        if thresh_dec <= 0:
+            raise ValueError("wrong_price_bps 必须为正数")
+        if abs(_to_decimal_exact(slippage_bps, "slippage_bps")) >= thresh_dec:
+            is_wrong_price = True
+    return is_limit_breach, is_wrong_price
+
+
+def _record_anomalies(
+    rec: ExecutionRecord,
+    slippage_bps: float | None,
+    *,
+    wrong_price_bps: float = DEFAULT_WRONG_PRICE_BPS,
+) -> list[str]:
+    anomalies: list[str] = []
+    if rec.actual_status == "missed":
+        anomalies.append("missed")
+    elif rec.actual_status == "partial":
+        anomalies.append("partial")
+    elif rec.actual_status == "chased":
+        anomalies.append("chased")
+    is_limit_breach, is_wrong_price = _classify_price_anomalies(
+        rec, slippage_bps, wrong_price_bps=wrong_price_bps
+    )
+    if is_limit_breach:
+        anomalies.append("limit_breach")
+    if is_wrong_price:
+        anomalies.append("wrong_price")
+    return anomalies
+
+
+def audit_sanitized_output(
+    payload: Mapping[str, Any],
+    markdown_text: str = "",
+) -> dict[str, Any]:
+    """Audit weekly JSON payload and Markdown text for sensitive fields and protocol whitelist compliance."""
+    findings: list[str] = []
+
+    def _walk(obj: Any, path: str) -> None:
+        if isinstance(obj, Mapping):
+            for k, v in obj.items():
+                key_str = str(k)
+                low = key_str.lower()
+                cur_path = f"{path}.{key_str}" if path else key_str
+                is_allowed_cat = cur_path == "anomaly_breakdown.wrong_price"
+                if not is_allowed_cat and (
+                    low in _FORBIDDEN_WEEKLY_KEYS
+                    or any(low.endswith(sfx) for sfx in _FORBIDDEN_WEEKLY_KEY_SUFFIXES)
+                ):
+                    findings.append(f"forbidden_key:{cur_path}")
+                _walk(v, cur_path)
+        elif isinstance(obj, (list, tuple)):
+            for idx, item in enumerate(obj):
+                _walk(item, f"{path}[{idx}]")
+
+    _walk(payload, "")
+
+    # Strict protocol enum & format whitelist checks (never echo raw invalid values in findings!)
+    if "source_mode" in payload:
+        if not isinstance(payload["source_mode"], str) or payload["source_mode"] not in VALID_SOURCE_MODES:
+            findings.append("invalid_field:source_mode")
+    if "status_banner" in payload:
+        banner = payload["status_banner"]
+        if not isinstance(banner, str) or not any(pat.fullmatch(banner) for pat in _ALLOWED_BANNER_PATTERNS):
+            findings.append("invalid_field:status_banner")
+    summary_obj = payload.get("summary")
+    if isinstance(summary_obj, Mapping) and "alert_level" in summary_obj:
+        if not isinstance(summary_obj["alert_level"], str) or summary_obj["alert_level"] not in VALID_ALERT_LEVELS:
+            findings.append("invalid_field:summary.alert_level")
+    week_range_obj = payload.get("week_range")
+    if isinstance(week_range_obj, Mapping):
+        for day_key in ("from_day", "to_day"):
+            dv = week_range_obj.get(day_key)
+            if dv not in (None, "") and not _is_valid_iso_day(dv):
+                findings.append(f"invalid_field:week_range.{day_key}")
+        weeks_list = week_range_obj.get("weeks")
+        if isinstance(weeks_list, Sequence) and not isinstance(weeks_list, (str, bytes)):
+            for idx, wk in enumerate(weeks_list):
+                if not isinstance(wk, str) or not _WEEK_ID_RE.fullmatch(wk):
+                    findings.append(f"invalid_field:week_range.weeks[{idx}]")
+    by_strategy_obj = payload.get("by_strategy")
+    if isinstance(by_strategy_obj, Mapping):
+        for idx, sid in enumerate(by_strategy_obj.keys()):
+            if not _is_valid_strategy_id(sid):
+                findings.append(f"invalid_field:by_strategy[{idx}]")
+    by_code_obj = payload.get("by_code")
+    if isinstance(by_code_obj, Mapping):
+        for idx, cd in enumerate(by_code_obj.keys()):
+            if not _is_valid_code(cd):
+                findings.append(f"invalid_field:by_code[{idx}]")
+    by_week_obj = payload.get("by_week")
+    if isinstance(by_week_obj, Mapping):
+        for idx, wk in enumerate(by_week_obj.keys()):
+            if not isinstance(wk, str) or not _WEEK_ID_RE.fullmatch(wk):
+                findings.append(f"invalid_field:by_week[{idx}]")
+    alert_flags_obj = payload.get("alert_flags")
+    if isinstance(alert_flags_obj, Sequence) and not isinstance(alert_flags_obj, (str, bytes)):
+        for idx, flag in enumerate(alert_flags_obj):
+            if not isinstance(flag, Mapping):
+                findings.append(f"invalid_field:alert_flags[{idx}]")
+                continue
+            if flag.get("code") not in VALID_ALERT_FLAG_CODES:
+                findings.append(f"invalid_field:alert_flags[{idx}].code")
+            if flag.get("severity") not in VALID_ALERT_LEVELS:
+                findings.append(f"invalid_field:alert_flags[{idx}].severity")
+    recon_obj = payload.get("reconciliation")
+    if isinstance(recon_obj, Sequence) and not isinstance(recon_obj, (str, bytes)):
+        allowed_recon_statuses = VALID_ACTUAL_STATUSES | {"unrecorded"}
+        for idx, row in enumerate(recon_obj):
+            if not isinstance(row, Mapping):
+                findings.append(f"invalid_field:reconciliation[{idx}]")
+                continue
+            if not _is_valid_iso_day(row.get("trade_day")):
+                findings.append(f"invalid_field:reconciliation[{idx}].trade_day")
+            if not isinstance(row.get("week_id"), str) or not _WEEK_ID_RE.fullmatch(row["week_id"]):
+                findings.append(f"invalid_field:reconciliation[{idx}].week_id")
+            if not _is_valid_strategy_id(row.get("strategy_id")):
+                findings.append(f"invalid_field:reconciliation[{idx}].strategy_id")
+            if not _is_valid_code(row.get("code")):
+                findings.append(f"invalid_field:reconciliation[{idx}].code")
+            if row.get("side") not in VALID_SIDES:
+                findings.append(f"invalid_field:reconciliation[{idx}].side")
+            if row.get("paper_action") not in VALID_PAPER_ACTIONS:
+                findings.append(f"invalid_field:reconciliation[{idx}].paper_action")
+            if row.get("match_status") not in VALID_MATCH_STATUSES:
+                findings.append(f"invalid_field:reconciliation[{idx}].match_status")
+            if row.get("actual_status") not in allowed_recon_statuses:
+                findings.append(f"invalid_field:reconciliation[{idx}].actual_status")
+            anoms = row.get("anomalies")
+            if not isinstance(anoms, Sequence) or isinstance(anoms, (str, bytes)) or any(
+                not isinstance(a, str) or a not in VALID_ANOMALY_CODES for a in anoms
+            ):
+                findings.append(f"invalid_field:reconciliation[{idx}].anomalies")
+
+    json_blob = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    for label, text in (("json", json_blob), ("markdown", markdown_text)):
+        if not text:
+            continue
+        for rule_name, pat in _WEEKLY_LEAK_PATTERNS:
+            if pat.search(text):
+                findings.append(f"pattern:{label}:{rule_name}")
+
+    return {"ok": len(findings) == 0, "findings": sorted(set(findings))}
+
+
 def _summarize_group(
     rows: Sequence[dict[str, Any]],
     *,
@@ -1619,6 +2615,9 @@ def _summarize_group(
     partial_n = sum(1 for r in actionable if r["actual_status"] == "partial")
     chased_n = sum(1 for r in actionable if r["actual_status"] == "chased")
     skipped_n = sum(1 for r in rows if r["actual_status"] == "skipped_by_user")
+    wrong_price_n = sum(1 for r in executed if r.get("is_wrong_price"))
+    limit_breach_n = sum(1 for r in executed if r.get("is_limit_breach"))
+    price_anomaly_n = sum(1 for r in executed if r.get("is_wrong_price") or r.get("is_limit_breach"))
     return {
         "total_records": len(rows),
         "actionable_count": act_n,
@@ -1628,6 +2627,9 @@ def _summarize_group(
         "chased_count": chased_n,
         "skipped_by_user_count": skipped_n,
         "unrecorded_count": unrecorded_count,
+        "wrong_price_count": wrong_price_n,
+        "limit_breach_count": limit_breach_n,
+        "price_anomaly_count": price_anomaly_n,
         "fill_rate": round(len(executed) / act_n, 4) if act_n else 0.0,
         "missed_order_rate": round(missed_n / act_n, 4) if act_n else 0.0,
         "median_slippage_bps": round(statistics.median(slips), 2) if slips else None,
@@ -1651,14 +2653,20 @@ def compute_metrics(
         raise ValueError("slot_capital 必须为正数")
 
     normalized = [r.normalized() for r in records]
+    seen_record_ids: set[str] = set()
+    for rec in normalized:
+        if rec.record_id in seen_record_ids:
+            raise ValueError("存在重复记录编号 record_id，拒绝静默覆盖明细")
+        seen_record_ids.add(rec.record_id)
     evaluated_rows: list[dict[str, Any]] = []
 
     unrecorded_refs: list[PaperReferenceOrder] = []
     matched_ref_count = 0
     total_ref_count = 0
     if paper_references is not None:
-        total_ref_count = len(paper_references)
-        matched_map, unrecorded_refs = match_paper_references(paper_references, normalized)
+        validated_refs = [ref.validated() for ref in paper_references]
+        total_ref_count = len(validated_refs)
+        matched_map, unrecorded_refs = match_paper_references(validated_refs, normalized)
         matched_ref_count = len(matched_map)
         unrecorded_count = len(unrecorded_refs)
     else:
@@ -1705,10 +2713,23 @@ def compute_metrics(
             norm_paper_fee = 0.0
             norm_excess_fee = 0.0
 
+        is_limit_breach, is_wrong_price = _classify_price_anomalies(
+            rec, slip, wrong_price_bps=thresholds.wrong_price_bps
+        )
+        anomalies = _record_anomalies(rec, slip, wrong_price_bps=thresholds.wrong_price_bps)
+        week_id, week_start, week_end = _iso_week_bounds(rec.trade_day)
+
         evaluated_rows.append(
             {
                 **rec.to_dict(),
+                "week_id": week_id,
+                "week_start": week_start,
+                "week_end": week_end,
                 "slippage_bps": round(slip, 2) if slip is not None else None,
+                "is_limit_breach": is_limit_breach,
+                "is_wrong_price": is_wrong_price,
+                "is_price_anomaly": is_limit_breach or is_wrong_price,
+                "anomalies": anomalies,
                 "planned_paper_notional_rmb": round(planned_notional, 2),
                 "executed_paper_notional_rmb": round(exec_paper_notional, 2),
                 "executed_actual_notional_rmb": round(exec_actual_notional, 2),
@@ -1925,6 +2946,24 @@ def compute_metrics(
         )
         for key in all_action_keys
     }
+    week_bounds_map: dict[str, tuple[str, str]] = {}
+    for r in evaluated_rows:
+        week_bounds_map[r["week_id"]] = (r["week_start"], r["week_end"])
+    for ref in unrecorded_refs:
+        wk, ws, we = _iso_week_bounds(ref.trade_day)
+        week_bounds_map[wk] = (ws, we)
+    by_week: dict[str, dict[str, Any]] = {}
+    for wk in sorted(week_bounds_map.keys()):
+        ws, we = week_bounds_map[wk]
+        grp = _summarize_group(
+            [r for r in evaluated_rows if r["week_id"] == wk],
+            unrecorded_count=sum(1 for ref in unrecorded_refs if _iso_week_bounds(ref.trade_day)[0] == wk),
+        )
+        by_week[wk] = {"week_id": wk, "week_start": ws, "week_end": we, **grp}
+
+    wrong_price_total = sum(1 for r in executed if r["is_wrong_price"])
+    limit_breach_total = sum(1 for r in executed if r["is_limit_breach"])
+    price_anomaly_total = sum(1 for r in executed if r["is_price_anomaly"])
 
     status_breakdown = {
         "filled": {"label": "完全成交", "count": len(filled_rows)},
@@ -1932,6 +2971,14 @@ def compute_metrics(
         "partial": {"label": "部分成交", "count": len(partial_rows)},
         "missed": {"label": "明确漏单", "count": len(missed_rows)},
         "skipped_by_user": {"label": "主动放弃", "count": len(skipped_rows)},
+        "unrecorded": {"label": "未补录", "count": unrecorded_count},
+    }
+    anomaly_breakdown = {
+        "missed": {"label": "明确漏单", "count": len(missed_rows)},
+        "partial": {"label": "部分成交", "count": len(partial_rows)},
+        "chased": {"label": "追价成交", "count": len(chased_rows)},
+        "wrong_price": {"label": "错价异常", "count": wrong_price_total},
+        "limit_breach": {"label": "越限价异常", "count": limit_breach_total},
         "unrecorded": {"label": "未补录", "count": unrecorded_count},
     }
 
@@ -1946,6 +2993,9 @@ def compute_metrics(
             "chased_count": len(chased_rows),
             "missed_count": len(missed_rows),
             "skipped_by_user_count": len(skipped_rows),
+            "wrong_price_count": wrong_price_total,
+            "limit_breach_count": limit_breach_total,
+            "price_anomaly_count": price_anomaly_total,
             "paper_reference_count": total_ref_count,
             "matched_paper_reference_count": matched_ref_count,
             "unrecorded_count": unrecorded_count,
@@ -1957,6 +3007,7 @@ def compute_metrics(
             "annualization_low_sample_warning": low_sample_warn,
         },
         "status_breakdown": status_breakdown,
+        "anomaly_breakdown": anomaly_breakdown,
         "slippage": {
             "unit": "bps",
             "sign_convention": "+ = worse than paper fill; - = better than paper fill",
@@ -2021,6 +3072,7 @@ def compute_metrics(
         "by_strategy": by_strategy,
         "by_code": by_code,
         "by_action": by_action,
+        "by_week": by_week,
         "unrecorded_orders": [ref.to_dict() for ref in unrecorded_refs],
         "records": evaluated_rows,
     }
@@ -2129,15 +3181,601 @@ def render_markdown_report(metrics: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _sanitize_weekly_group(
+    grp: Mapping[str, Any],
+    *,
+    paper_reference_count: int = 0,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    act_n = int(grp["actionable_count"])
+    out: dict[str, Any] = {}
+    if extra:
+        out.update(extra)
+    out.update(
+        {
+            "paper_reference_count": int(paper_reference_count),
+            "total_records": int(grp["total_records"]),
+            "actionable_count": act_n,
+            "executed_count": int(grp["executed_count"]),
+            "missed_count": int(grp["missed_count"]),
+            "partial_count": int(grp["partial_count"]),
+            "chased_count": int(grp["chased_count"]),
+            "skipped_by_user_count": int(grp["skipped_by_user_count"]),
+            "unrecorded_count": int(grp["unrecorded_count"]),
+            "wrong_price_count": int(grp["wrong_price_count"]),
+            "limit_breach_count": int(grp["limit_breach_count"]),
+            "price_anomaly_count": int(grp["price_anomaly_count"]),
+            "fill_rate": grp["fill_rate"] if act_n > 0 else None,
+            "missed_order_rate": grp["missed_order_rate"] if act_n > 0 else None,
+            "median_slippage_bps": grp["median_slippage_bps"],
+            "weighted_slippage_bps": grp["weighted_slippage_bps"],
+        }
+    )
+    return out
+
+
+def _is_demo_synthetic_batch(batch_id: str) -> bool:
+    low = str(batch_id or "").strip().lower()
+    return low in {"demo", "synthetic", "demo_synthetic"} or low.startswith(
+        ("demo-", "demo_", "synthetic-", "synthetic_")
+    )
+
+
+def build_demo_weekly_dataset() -> tuple[list[PaperReferenceOrder], list[ExecutionRecord]]:
+    """Build a deterministic 2-week synthetic dataset for offline weekly report demo."""
+    raw_refs = [
+        ("2027-01-04", "Q003_NAIVE_MA40_CAP", 3, "588170", "buy", "open_buy", 1.250, 3000, 0, None),
+        ("2027-01-05", "Q004_LEFT_D_BATCH", 2, "512480", "buy", "limit_buy", 1.000, 2000, 0, 1.000),
+        ("2027-01-06", "Q005_MOMENTUM_ROTATION", 1, "515980", "buy", "open_buy", 1.200, 2500, 0, None),
+        ("2027-01-07", "Q004_LEFT_D_BATCH", 2, "512480", "sell", "limit_sell", 1.050, 2000, 0, 1.050),
+        ("2027-01-08", "Q003_NAIVE_MA40_CAP", 3, "510300", "buy", "open_buy", 4.000, 1000, 0, None),
+        ("2027-01-11", "Q003_NAIVE_MA40_CAP", 3, "588170", "sell", "open_sell", 1.280, 3000, 0, None),
+        ("2027-01-12", "Q005_MOMENTUM_ROTATION", 1, "515980", "sell", "limit_sell", 1.240, 2500, 0, 1.240),
+        ("2027-01-13", "Q004_LEFT_D_BATCH", 2, "588170", "buy", "limit_buy", 1.220, 2000, 0, 1.220),
+    ]
+    refs: list[PaperReferenceOrder] = []
+    for td, sid, rv, cd, side, action, price, shares, seq, lp in raw_refs:
+        ook = f"demo-2027:{td}:{sid}:v{rv}:{cd}"
+        refs.append(
+            PaperReferenceOrder(
+                import_key=_make_import_key(
+                    batch_id="demo-2027",
+                    strategy_id=sid,
+                    rule_version=rv,
+                    trade_day=td,
+                    code=cd,
+                    side=side,
+                    paper_action=action,
+                    origin_order_key=ook,
+                    fill_seq=seq,
+                ),
+                trade_day=td,
+                batch_id="demo-2027",
+                strategy_id=sid,
+                rule_version=rv,
+                code=cd,
+                side=side,
+                paper_action=action,
+                origin_order_key=ook,
+                fill_seq=seq,
+                paper_price=price,
+                paper_shares=shares,
+                paper_fee=estimate_paper_fee(price * shares, side, cd),
+                source_kind="demo_synthetic",
+                imported_at="2027-01-15T20:00:00+08:00",
+                limit_price=lp,
+            ).validated()
+        )
+
+    specs: list[tuple[int, str, float | None, int, float]] = [
+        (0, "filled", 1.251, 3000, 0.38),   # +8.0 bps normal
+        (1, "chased", 1.007, 2000, 0.20),   # +70.0 bps -> limit_breach + wrong_price + chased
+        (2, "partial", 1.201, 1500, 0.18),  # +8.33 bps partial
+        (3, "filled", 1.051, 2000, 0.21),   # -9.52 bps favorable sell
+        (4, "missed", None, 0, 0.0),        # missed
+        (5, "filled", 1.278, 3000, 0.38),   # +15.63 bps normal sell
+        (6, "skipped_by_user", None, 0, 0.0),  # skipped_by_user
+        # index 7 left unrecorded
+    ]
+    recs: list[ExecutionRecord] = []
+    for idx, status, ap, ash, afee in specs:
+        ref = refs[idx]
+        recs.append(
+            ExecutionRecord(
+                trade_day=ref.trade_day,
+                batch_id=ref.batch_id,
+                strategy_id=ref.strategy_id,
+                rule_version=ref.rule_version,
+                code=ref.code,
+                side=ref.side,
+                paper_action=ref.paper_action,
+                origin_order_key=ref.origin_order_key,
+                fill_seq=ref.fill_seq,
+                ref_import_key=ref.import_key,
+                paper_price=ref.paper_price,
+                paper_shares=ref.paper_shares,
+                paper_fee=ref.paper_fee,
+                actual_status=status,
+                actual_price=ap,
+                actual_shares=ash,
+                actual_fee=afee,
+                created_at="2027-01-15T20:05:00+08:00",
+                limit_price=ref.limit_price,
+            ).normalized()
+        )
+    return refs, recs
+
+
+def build_weekly_deviation_report(
+    records: Sequence[ExecutionRecord],
+    *,
+    paper_references: Sequence[PaperReferenceOrder] | None = None,
+    source_mode: str = "readonly_ledger",
+    thresholds: DeviationThresholds = DeviationThresholds(),
+    span_trading_days: int | None = None,
+    generated_at: str | None = None,
+) -> dict[str, Any]:
+    """Build a strictly sanitized weekly deviation report (no account/name/wealth/holding/credentials)."""
+    source_mode = _validate_source_mode(source_mode)
+
+    normalized = [r.normalized() for r in records]
+    seen_record_ids: set[str] = set()
+    for rec in normalized:
+        if rec.record_id in seen_record_ids:
+            raise ValueError("存在重复记录编号 record_id，拒绝静默覆盖明细")
+        seen_record_ids.add(rec.record_id)
+
+    refs = [ref.validated() for ref in paper_references] if paper_references is not None else []
+    if source_mode == "readonly_ledger":
+        if any(ref.source_kind == "demo_synthetic" or _is_demo_synthetic_batch(ref.batch_id) for ref in refs) or any(
+            _is_demo_synthetic_batch(rec.batch_id) for rec in normalized
+        ):
+            raise ValueError("演示或合成数据禁止声明为 readonly_ledger")
+
+    metrics = compute_metrics(
+        normalized,
+        thresholds=thresholds,
+        span_trading_days=span_trading_days,
+        paper_references=refs if paper_references is not None else None,
+    )
+
+    matched_by_ref: dict[str, ExecutionRecord] = {}
+    unrecorded_refs: list[PaperReferenceOrder] = []
+    if paper_references is not None:
+        matched_by_ref, unrecorded_refs = match_paper_references(refs, normalized)
+    matched_rec_ids = {rec.record_id for rec in matched_by_ref.values()}
+
+    eval_by_rec_id: dict[str, dict[str, Any]] = {}
+    for row in metrics["records"]:
+        rid = str(row["record_id"])
+        if rid in eval_by_rec_id:
+            raise ValueError("存在重复记录编号 record_id，拒绝静默覆盖明细")
+        eval_by_rec_id[rid] = row
+    reconciliation: list[dict[str, Any]] = []
+    unmatched_actual_count = 0
+
+    for ref in refs:
+        wk, _, _ = _iso_week_bounds(ref.trade_day)
+        rec = matched_by_ref.get(ref.import_key)
+        if rec is not None:
+            ev = eval_by_rec_id[rec.record_id]
+            reconciliation.append(
+                {
+                    "trade_day": ref.trade_day,
+                    "week_id": wk,
+                    "strategy_id": ref.strategy_id,
+                    "code": ref.code,
+                    "side": ref.side,
+                    "paper_action": ref.paper_action,
+                    "match_status": "matched",
+                    "actual_status": rec.actual_status,
+                    "slippage_bps": ev["slippage_bps"],
+                    "anomalies": list(ev["anomalies"]),
+                }
+            )
+        else:
+            reconciliation.append(
+                {
+                    "trade_day": ref.trade_day,
+                    "week_id": wk,
+                    "strategy_id": ref.strategy_id,
+                    "code": ref.code,
+                    "side": ref.side,
+                    "paper_action": ref.paper_action,
+                    "match_status": "unrecorded",
+                    "actual_status": "unrecorded",
+                    "slippage_bps": None,
+                    "anomalies": ["unrecorded"],
+                }
+            )
+
+    for rec in normalized:
+        if paper_references is not None and rec.record_id in matched_rec_ids:
+            continue
+        ev = eval_by_rec_id[rec.record_id]
+        wk = ev["week_id"]
+        is_unmatched = paper_references is not None
+        if is_unmatched:
+            unmatched_actual_count += 1
+        anoms = list(ev["anomalies"])
+        if is_unmatched:
+            anoms.append("unmatched_actual")
+        reconciliation.append(
+            {
+                "trade_day": rec.trade_day,
+                "week_id": wk,
+                "strategy_id": rec.strategy_id,
+                "code": rec.code,
+                "side": rec.side,
+                "paper_action": rec.paper_action,
+                "match_status": "unmatched_actual" if is_unmatched else "recorded_no_ref",
+                "actual_status": rec.actual_status,
+                "slippage_bps": ev["slippage_bps"],
+                "anomalies": anoms,
+            }
+        )
+
+    reconciliation.sort(key=lambda x: (x["trade_day"], x["strategy_id"], x["code"], x["side"], x["match_status"]))
+
+    all_days = [r.trade_day for r in normalized] + [ref.trade_day for ref in refs]
+    from_day = min(all_days) if all_days else ""
+    to_day = max(all_days) if all_days else ""
+    ref_count_by_week: dict[str, int] = {}
+    ref_count_by_strategy: dict[str, int] = {}
+    ref_count_by_code: dict[str, int] = {}
+    for ref in refs:
+        wk, _, _ = _iso_week_bounds(ref.trade_day)
+        ref_count_by_week[wk] = ref_count_by_week.get(wk, 0) + 1
+        ref_count_by_strategy[ref.strategy_id] = ref_count_by_strategy.get(ref.strategy_id, 0) + 1
+        ref_count_by_code[ref.code] = ref_count_by_code.get(ref.code, 0) + 1
+
+    by_week_sanitized: dict[str, dict[str, Any]] = {}
+    for wk, grp in metrics["by_week"].items():
+        by_week_sanitized[wk] = _sanitize_weekly_group(
+            grp,
+            paper_reference_count=ref_count_by_week.get(wk, 0),
+            extra={"week_id": grp["week_id"], "week_start": grp["week_start"], "week_end": grp["week_end"]},
+        )
+    by_strategy_sanitized = {
+        sid: _sanitize_weekly_group(grp, paper_reference_count=ref_count_by_strategy.get(sid, 0))
+        for sid, grp in metrics["by_strategy"].items()
+    }
+    by_code_sanitized = {
+        cd: _sanitize_weekly_group(grp, paper_reference_count=ref_count_by_code.get(cd, 0))
+        for cd, grp in metrics["by_code"].items()
+    }
+
+    s = metrics["summary"]
+    sl = metrics["slippage"]
+    er = metrics["execution_rates"]
+    al = metrics["alerts"]
+    is_simulated = source_mode == "demo_synthetic"
+    has_actual_records = s["total_records"] > 0
+    has_executed_fills = s["executed_count"] > 0
+    has_live_fills = (not is_simulated) and has_executed_fills
+    actionable_n = s["actionable_count"]
+
+    if is_simulated:
+        if not has_actual_records:
+            status_banner = "离线合成演练：尚无对账记录（非实盘）"
+        elif not has_executed_fills:
+            status_banner = f"离线合成演练：已有模拟记录 {s['total_records']} 笔，无成交记录（非实盘）"
+        else:
+            status_banner = (
+                f"离线合成演练：已有模拟记录 {s['total_records']} 笔，模拟成交 {s['executed_count']} 笔"
+                f"（非实盘，预警级别：{al['alert_level'].upper()}）"
+            )
+    else:
+        if not has_actual_records:
+            status_banner = ZERO_LIVE_FILLS_BANNER
+        elif not has_executed_fills:
+            status_banner = (
+                f"已有实盘对账记录 {s['total_records']} 笔，但尚无已成交记录"
+                f"（预警级别：{al['alert_level'].upper()}）"
+            )
+        else:
+            status_banner = (
+                f"已对账实盘记录 {s['total_records']} 笔，其中已成交 {s['executed_count']} 笔"
+                f"（预警级别：{al['alert_level'].upper()}）"
+            )
+
+    anomaly_breakdown = {
+        **metrics["anomaly_breakdown"],
+        "unmatched_actual": {"label": "未匹配纸面参考单", "count": unmatched_actual_count},
+    }
+
+    report: dict[str, Any] = {
+        "schema_version": 1,
+        "report_kind": "weekly_deviation_sanitized",
+        "source_mode": source_mode,
+        "is_simulated": is_simulated,
+        "generated_at": generated_at or _now_iso(),
+        "sanitized": True,
+        "has_actual_records": has_actual_records,
+        "has_executed_fills": has_executed_fills,
+        "has_live_fills": has_live_fills,
+        "status_banner": status_banner,
+        "week_range": {
+            "from_day": from_day,
+            "to_day": to_day,
+            "weeks": sorted(by_week_sanitized.keys()),
+            "observed_trading_days": s["observed_trading_days"],
+        },
+        "summary": {
+            "paper_reference_count": s["paper_reference_count"],
+            "matched_reference_count": s["matched_paper_reference_count"],
+            "unrecorded_count": s["unrecorded_count"],
+            "total_actual_records": s["total_records"],
+            "actionable_count": actionable_n,
+            "executed_count": s["executed_count"],
+            "filled_count": s["filled_count"],
+            "chased_count": s["chased_count"],
+            "partial_count": s["partial_count"],
+            "missed_count": s["missed_count"],
+            "skipped_by_user_count": s["skipped_by_user_count"],
+            "unmatched_actual_count": unmatched_actual_count,
+            "fill_rate": er["fill_rate"] if actionable_n > 0 else None,
+            "full_fill_rate": er["full_fill_rate"] if actionable_n > 0 else None,
+            "missed_order_rate": er["missed_order_rate"] if actionable_n > 0 else None,
+            "partial_fill_ratio": er["partial_fill_ratio"] if actionable_n > 0 else None,
+            "chased_order_rate": er["chased_order_rate"] if actionable_n > 0 else None,
+            "skipped_by_user_rate": er["skipped_by_user_rate"] if has_actual_records else None,
+            "median_slippage_bps": sl["median_bps"],
+            "mean_slippage_bps": sl["mean_bps"],
+            "weighted_slippage_bps": sl["notional_weighted_bps"],
+            "p90_slippage_bps": sl["p90_bps"],
+            "max_slippage_bps": sl["max_bps"],
+            "wrong_price_count": s["wrong_price_count"],
+            "limit_breach_count": s["limit_breach_count"],
+            "price_anomaly_count": s["price_anomaly_count"],
+            "alert_level": al["alert_level"],
+        },
+        "anomaly_breakdown": anomaly_breakdown,
+        "alert_flags": list(al["flags"]),
+        "by_week": by_week_sanitized,
+        "by_strategy": by_strategy_sanitized,
+        "by_code": by_code_sanitized,
+        "reconciliation": reconciliation,
+    }
+
+    audit = audit_sanitized_output(report)
+    if not audit["ok"]:
+        raise RuntimeError(f"周报脱敏自检失败: {audit['findings']}")
+    return report
+
+
+def render_weekly_markdown(weekly_report: Mapping[str, Any]) -> str:
+    """Render sanitized weekly deviation report as clean Chinese Markdown."""
+    pre_audit = audit_sanitized_output(weekly_report)
+    if not pre_audit["ok"]:
+        raise RuntimeError(f"周报脱敏自检失败: {pre_audit['findings']}")
+
+    src_mode = _validate_source_mode(weekly_report["source_mode"])
+    is_simulated = src_mode == "demo_synthetic"
+    src_label = "离线合成演练" if is_simulated else "只读本地前瞻台账对照"
+    wr = weekly_report["week_range"]
+    s = weekly_report["summary"]
+    ab = weekly_report["anomaly_breakdown"]
+    flags = weekly_report["alert_flags"]
+    weeks_str = "、".join(wr["weeks"]) if wr["weeks"] else "—"
+    has_actual_records = bool(weekly_report.get("has_actual_records", int(s["total_actual_records"]) > 0))
+    has_executed_fills = bool(weekly_report.get("has_executed_fills", int(s["executed_count"]) > 0))
+    has_live_fills = bool(weekly_report["has_live_fills"])
+
+    lines = [
+        f"# 观潮周度成交偏差脱敏报告（预警级别：`{str(s['alert_level']).upper()}`）",
+        "",
+        f"- 来源模式：`{src_mode}`（{src_label}）",
+        f"- 状态摘要：**{weekly_report['status_banner']}**",
+        f"- 周区间：`{wr['from_day'] or '—'}` 至 `{wr['to_day'] or '—'}`（周次：`{weeks_str}`）",
+        "- 脱敏口径：仅输出策略编号、标的代码、周区间、笔数、基点滑点、漏单率与异常分类；"
+        "不含账户号、姓名、总资金、具体持仓金额或券商凭据。",
+        "",
+    ]
+
+    if is_simulated:
+        if not has_executed_fills:
+            lines.extend(
+                [
+                    f"> **离线合成演练（非实盘）**。当前仅有模拟对账记录 `{s['total_actual_records']}` 笔、"
+                    f"模拟成交 `0` 笔（纸面参考单 `{s['paper_reference_count']}` 笔，未补录 `{s['unrecorded_count']}` 笔），"
+                    "不计入真实实盘成交。",
+                    "",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    f"> **离线合成演练（非实盘）**。本报告基于合成演练数据（模拟成交 `{s['executed_count']}` 笔），"
+                    "不代表真实实盘成交（`has_live_fills=false`）。",
+                    "",
+                ]
+            )
+    elif not has_actual_records:
+        lines.extend(
+            [
+                f"> **{ZERO_LIVE_FILLS_BANNER}**。当前已对照纸面参考单 `{s['paper_reference_count']}` 笔，"
+                f"未补录 `{s['unrecorded_count']}` 笔；待导入实盘成交记录后生成滑点与漏单率统计。",
+                "",
+            ]
+        )
+    elif not has_live_fills:
+        lines.extend(
+            [
+                f"> **尚无实盘已成交记录**。当前已有对账记录 `{s['total_actual_records']}` 笔（已成交 `0` 笔，"
+                f"明确漏单 `{s['missed_count']}` 笔，主动放弃 `{s['skipped_by_user_count']}` 笔），不计为已成交。",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            "## 1. 核心偏差汇总",
+            "",
+            "| 指标 | 数值 |",
+            "|---|---:|",
+            f"| 纸面参考单笔数 / 已匹配 / 未补录 | {s['paper_reference_count']} / {s['matched_reference_count']} / {s['unrecorded_count']} |",
+            f"| 对账记录笔数（可执行 / 已成交） | {s['total_actual_records']}（{s['actionable_count']} / {s['executed_count']}） |",
+            f"| 成交率 / 漏单率 | {_fmt_pct(s['fill_rate'])} / {_fmt_pct(s['missed_order_rate'])} |",
+            f"| 中位滑点 / 加权滑点 / P90 | {_fmt_bps(s['median_slippage_bps'])} / {_fmt_bps(s['weighted_slippage_bps'])} / {_fmt_bps(s['p90_slippage_bps'])} |",
+            f"| 错价笔数 / 越限价笔数 / 价格异常合计 | {s['wrong_price_count']} / {s['limit_breach_count']} / {s['price_anomaly_count']} |",
+            "",
+            "## 2. 异常分类统计",
+            "",
+            "| 异常分类 | 代码 | 笔数 |",
+            "|---|---|---:|",
+        ]
+    )
+    for code_key in ("missed", "partial", "chased", "wrong_price", "limit_breach", "unrecorded", "unmatched_actual"):
+        item = ab.get(code_key, {"label": code_key, "count": 0})
+        lines.append(f"| {item['label']} | `{code_key}` | {item['count']} |")
+
+    if weekly_report["by_week"]:
+        lines.extend(
+            [
+                "",
+                "## 3. 按周分段汇总",
+                "",
+                "| 周次 | 周区间 | 参考单 | 可执行 | 成交率 | 漏单率 | 中位滑点 | 错价/越限价 | 未补录 |",
+                "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for wk, grp in weekly_report["by_week"].items():
+            lines.append(
+                f"| `{wk}` | `{grp['week_start']} ~ {grp['week_end']}` | {grp['paper_reference_count']} "
+                f"| {grp['actionable_count']} | {_fmt_pct(grp['fill_rate'])} | {_fmt_pct(grp['missed_order_rate'])} "
+                f"| {_fmt_bps(grp['median_slippage_bps'])} | {grp['wrong_price_count']}/{grp['limit_breach_count']} "
+                f"| {grp['unrecorded_count']} |"
+            )
+
+    if weekly_report["by_strategy"]:
+        lines.extend(
+            [
+                "",
+                "## 4. 按策略汇总",
+                "",
+                "| 策略编号 | 参考单 | 可执行 | 成交率 | 漏单率 | 中位滑点 | 错价/越限价 | 未补录 |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for sid, grp in weekly_report["by_strategy"].items():
+            lines.append(
+                f"| `{sid}` | {grp['paper_reference_count']} | {grp['actionable_count']} "
+                f"| {_fmt_pct(grp['fill_rate'])} | {_fmt_pct(grp['missed_order_rate'])} "
+                f"| {_fmt_bps(grp['median_slippage_bps'])} | {grp['wrong_price_count']}/{grp['limit_breach_count']} "
+                f"| {grp['unrecorded_count']} |"
+            )
+
+    if weekly_report["by_code"]:
+        lines.extend(
+            [
+                "",
+                "## 5. 按标的汇总",
+                "",
+                "| 标的代码 | 参考单 | 可执行 | 成交率 | 漏单率 | 中位滑点 | 错价/越限价 | 未补录 |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for cd, grp in weekly_report["by_code"].items():
+            lines.append(
+                f"| `{cd}` | {grp['paper_reference_count']} | {grp['actionable_count']} "
+                f"| {_fmt_pct(grp['fill_rate'])} | {_fmt_pct(grp['missed_order_rate'])} "
+                f"| {_fmt_bps(grp['median_slippage_bps'])} | {grp['wrong_price_count']}/{grp['limit_breach_count']} "
+                f"| {grp['unrecorded_count']} |"
+            )
+
+    if weekly_report["reconciliation"]:
+        lines.extend(
+            [
+                "",
+                "## 6. 逐笔脱敏对账明细",
+                "",
+                "| 交易日 | 周次 | 策略编号 | 标的 | 方向 | 指令 | 对账状态 | 实盘状态 | 滑点 | 异常分类 |",
+                "|---|---|---|---|---|---|---|---|---:|---|",
+            ]
+        )
+        for row in weekly_report["reconciliation"]:
+            anom_txt = ", ".join(row["anomalies"]) if row["anomalies"] else "—"
+            lines.append(
+                f"| `{row['trade_day']}` | `{row['week_id']}` | `{row['strategy_id']}` | `{row['code']}` "
+                f"| `{row['side']}` | `{row['paper_action']}` | `{row['match_status']}` | `{row['actual_status']}` "
+                f"| {_fmt_bps(row['slippage_bps'])} | {anom_txt} |"
+            )
+
+    lines.extend(["", "## 7. 阈值告警检查", ""])
+    if not flags:
+        lines.append("- 当前无超阈值告警。")
+    else:
+        for flag in flags:
+            lines.append(f"- [{str(flag['severity']).upper()}] `{flag['code']}`：{flag['message']}")
+
+    md_text = "\n".join(lines) + "\n"
+    audit = audit_sanitized_output(weekly_report, md_text)
+    if not audit["ok"]:
+        raise RuntimeError(f"周报 Markdown 脱敏自检失败: {audit['findings']}")
+    return md_text
+
+
+def _resolve_weekly_output_targets(
+    *,
+    out_dir: Path | None = None,
+    out_json: Path | None = None,
+    out_md: Path | None = None,
+) -> dict[str, Path]:
+    targets: dict[str, Path] = {}
+    json_path = out_json if out_json is not None else (out_dir / "weekly_deviation.json" if out_dir is not None else None)
+    md_path = out_md if out_md is not None else (out_dir / "weekly_deviation.md" if out_dir is not None else None)
+    if json_path is not None:
+        targets["json"] = Path(json_path)
+    if md_path is not None:
+        targets["markdown"] = Path(md_path)
+    return targets
+
+
+def export_weekly_report(
+    weekly_report: Mapping[str, Any],
+    *,
+    out_dir: Path | None = None,
+    out_json: Path | None = None,
+    out_md: Path | None = None,
+    input_paths: Sequence[Path | str] = (),
+) -> dict[str, str]:
+    """Atomically write sanitized `weekly_deviation.json` and `weekly_deviation.md` with anti-overwrite guards."""
+    targets = _resolve_weekly_output_targets(out_dir=out_dir, out_json=out_json, out_md=out_md)
+    validate_output_paths(
+        output_paths=targets,
+        input_paths=input_paths,
+        allow_sqlite_output=False,
+        out_dir=out_dir,
+    )
+    md_text = render_weekly_markdown(weekly_report)
+    json_text = json.dumps(weekly_report, ensure_ascii=False, indent=2) + "\n"
+    audit = audit_sanitized_output(weekly_report, md_text)
+    if not audit["ok"]:
+        raise RuntimeError("周报导出脱敏自检失败，已拒绝写出")
+
+    written: dict[str, str] = {}
+    if "json" in targets:
+        _atomic_write(targets["json"], json_text)
+        written["json"] = "weekly_deviation.json"
+    if "markdown" in targets:
+        _atomic_write(targets["markdown"], md_text)
+        written["markdown"] = "weekly_deviation.md"
+    return written
+
+
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    target = Path(path)
+    if target.exists() and target.is_dir():
+        raise ValueError("输出目标指向目录，已拒绝写入")
+    target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
+            dir=str(target.parent),
+            prefix=".weekly-deviation.",
             suffix=".tmp",
             delete=False,
         ) as fh:
@@ -2145,7 +3783,7 @@ def _atomic_write(path: Path, text: str) -> None:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
+        os.replace(tmp_path, target)
     except Exception:
         if tmp_path is not None and tmp_path.exists():
             try:
@@ -2155,8 +3793,18 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
+class _SanitizedArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that never echoes raw user values or filesystem paths in error messages."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        cleaned = re.sub(r"invalid choice: '[^']*'", "invalid choice: <redacted>", message)
+        cleaned = re.sub(r"invalid [A-Za-z0-9_]+ value: '[^']*'", "invalid value: <redacted>", cleaned)
+        cleaned = sanitize_note(cleaned, max_len=160)
+        self.exit(2, f"{self.prog}: error: {cleaned}\n")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="观潮纸面信号 vs 人工实盘成交偏差离线台账")
+    parser = _SanitizedArgumentParser(description="观潮纸面信号 vs 人工实盘成交偏差离线台账")
     parser.add_argument(
         "--ledger",
         type=Path,
@@ -2177,6 +3825,7 @@ def build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--ref-key", default="", help="可选：已导入纸面参考单的精确 import_key")
     rec.add_argument("--paper-action", default=None, help="纸面指令（缺省时可从已导入参考单回填）")
     rec.add_argument("--paper-price", type=float, default=None, help="纸面成交价（缺省时从参考单回填）")
+    rec.add_argument("--limit-price", type=float, default=None, help="可选：委托限价（缺省时从参考单回填）")
     rec.add_argument("--paper-shares", type=int, default=None, help="纸面股数（缺省时从参考单回填）")
     rec.add_argument("--paper-fee", type=float, default=None, help="可选：纸面模拟费用")
     rec.add_argument(
@@ -2218,16 +3867,63 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--max-missed-rate", type=float, default=0.15)
     rep.add_argument("--format", choices=("markdown", "json"), default="markdown")
     rep.add_argument("--out", type=Path, default=None, help="可选：写出报告文件")
+
+    wk = sub.add_parser("weekly-report", help="导出严格脱敏周报（weekly_deviation.json 与 weekly_deviation.md）")
+    wk.add_argument("--paper-ledger", type=Path, default=None, help="可选：直接只读（?mode=ro）读取本地 paper_forward.sqlite")
+    wk.add_argument(
+        "--paper-source-kind",
+        choices=("sqlite_settlements", "sqlite_plans"),
+        default="sqlite_settlements",
+        help="只读前瞻台账表口径（默认 sqlite_settlements）",
+    )
+    wk.add_argument("--actuals", type=Path, default=None, help="可选：直接对账的外部 CSV/JSON/JSONL 成交文件（不落盘）")
+    wk.add_argument("--demo", action="store_true", help="运行内置离线合成双周演练（标记 demo_synthetic）")
+    wk.add_argument(
+        "--source-mode",
+        choices=("auto", "readonly_ledger", "demo_synthetic"),
+        default="auto",
+        help="来源模式标记（默认 auto：--demo 为 demo_synthetic，其余为 readonly_ledger）",
+    )
+    wk.add_argument("--batch-id", default=None)
+    wk.add_argument("--strategy-id", default=None)
+    wk.add_argument("--code", default=None)
+    wk.add_argument("--from-day", default=None)
+    wk.add_argument("--to-day", default=None)
+    wk.add_argument("--span-trading-days", type=int, default=None)
+    wk.add_argument("--wrong-price-bps", type=float, default=DEFAULT_WRONG_PRICE_BPS)
+    wk.add_argument("--max-median-slippage-bps", type=float, default=30.0)
+    wk.add_argument("--max-missed-rate", type=float, default=0.15)
+    wk.add_argument("--out-dir", type=Path, default=None, help="输出目录（写入 weekly_deviation.json 与 weekly_deviation.md）")
+    wk.add_argument("--out-json", type=Path, default=None, help="可选：自定义 JSON 输出路径")
+    wk.add_argument("--out-md", type=Path, default=None, help="可选：自定义 Markdown 输出路径")
+    wk.add_argument("--format", choices=("markdown", "json", "summary"), default="markdown")
     return parser
+
+
+def _normalize_cli_argv(argv: Sequence[str] | None) -> list[str]:
+    items = list(sys.argv[1:] if argv is None else argv)
+    if "--weekly-report" in items:
+        idx = items.index("--weekly-report")
+        items = [*items[:idx], "weekly-report", *items[idx + 1 :]]
+    return items
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    raw_argv = _normalize_cli_argv(argv)
+    explicit_ledger = any(tok == "--ledger" or tok.startswith("--ledger=") for tok in raw_argv)
+    args = parser.parse_args(raw_argv)
 
     if args.command == "record":
+        try:
+            validate_output_paths(output_paths={"ledger": args.ledger}, allow_sqlite_output=True)
+        except ValueError as exc:
+            print(_safe_error_message(exc), file=sys.stderr)
+            return 2
+
         paper_action = args.paper_action
         paper_price = args.paper_price
+        limit_price = args.limit_price
         paper_shares = args.paper_shares
         paper_fee = args.paper_fee
         batch_id = args.batch_id
@@ -2255,13 +3951,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise_on_ambiguous=True,
             )
         except ValueError as exc:
-            parser.error(str(exc))
+            parser.error(_safe_error_message(exc))
 
         if ref is None and (ref_key or origin_order_key or fill_seq is not None):
             parser.error("显式订单键与参考单不匹配")
         if ref is not None:
             paper_action = paper_action or ref.paper_action
             paper_price = paper_price if paper_price is not None else ref.paper_price
+            if limit_price is None:
+                limit_price = ref.limit_price
             paper_shares = paper_shares if paper_shares is not None else ref.paper_shares
             if paper_fee is None:
                 paper_fee = ref.paper_fee
@@ -2294,8 +3992,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             actual_shares=args.actual_shares,
             actual_fee=args.actual_fee,
             note=args.note,
+            limit_price=limit_price,
         )
-        saved = append_record(args.ledger, rec)
+        try:
+            saved = append_record(args.ledger, rec)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(_safe_error_message(exc), file=sys.stderr)
+            return 2
         slip = directional_slippage_bps(saved.side, saved.paper_price, saved.actual_price)
         print(
             json.dumps(
@@ -2320,25 +4023,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "import-paper":
-        stats = import_paper_orders(
-            args.ledger,
-            args.source,
-            source_kind=args.source_kind,
-            strategy_id=args.strategy_id,
-            code=args.code,
-            from_day=args.from_day,
-            to_day=args.to_day,
-            batch_id=args.batch_id,
-        )
+        try:
+            stats = import_paper_orders(
+                args.ledger,
+                args.source,
+                source_kind=args.source_kind,
+                strategy_id=args.strategy_id,
+                code=args.code,
+                from_day=args.from_day,
+                to_day=args.to_day,
+                batch_id=args.batch_id,
+            )
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(_safe_error_message(exc), file=sys.stderr)
+            return 2
         print(json.dumps(stats, ensure_ascii=False))
         return 0
 
     if args.command == "import-actuals":
-        stats = import_actual_records(args.ledger, args.source, dry_run=args.dry_run)
+        try:
+            stats = import_actual_records(args.ledger, args.source, dry_run=args.dry_run)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(_safe_error_message(exc), file=sys.stderr)
+            return 2
         print(json.dumps(stats, ensure_ascii=False))
         return 0 if stats["ok"] else 2
 
     if args.command == "report":
+        if args.out is not None:
+            try:
+                validate_output_paths(
+                    output_paths={"report": args.out},
+                    input_paths=(args.ledger,),
+                    allow_sqlite_output=False,
+                )
+            except ValueError as exc:
+                print(_safe_error_message(exc), file=sys.stderr)
+                return 2
         recs = load_records(
             args.ledger,
             strategy_id=args.strategy_id,
@@ -2374,6 +4095,161 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.out is not None:
             _atomic_write(args.out, rendered)
         print(rendered, end="")
+        return 0
+
+    if args.command == "weekly-report":
+        input_paths: list[Path] = [args.ledger]
+        if args.paper_ledger is not None:
+            input_paths.append(args.paper_ledger)
+        if args.actuals is not None:
+            input_paths.append(args.actuals)
+        out_targets = _resolve_weekly_output_targets(
+            out_dir=args.out_dir,
+            out_json=args.out_json,
+            out_md=args.out_md,
+        )
+        try:
+            validate_output_paths(
+                output_paths=out_targets,
+                input_paths=input_paths,
+                allow_sqlite_output=False,
+                out_dir=args.out_dir,
+            )
+            if args.strategy_id is not None:
+                _validate_strategy_id(args.strategy_id)
+            if args.code is not None:
+                _validate_code(args.code)
+            if args.from_day is not None:
+                _validate_iso_day(args.from_day)
+            if args.to_day is not None:
+                _validate_iso_day(args.to_day)
+            thresholds = DeviationThresholds(
+                max_median_slippage_bps=args.max_median_slippage_bps,
+                max_missed_order_rate=args.max_missed_rate,
+                wrong_price_bps=args.wrong_price_bps,
+            )
+            if args.demo:
+                if args.source_mode == "readonly_ledger":
+                    raise ValueError("演示模式 --demo 禁止声明为 readonly_ledger")
+                refs, recs = build_demo_weekly_dataset()
+                source_mode = "demo_synthetic"
+            else:
+                source_mode = "readonly_ledger" if args.source_mode == "auto" else _validate_source_mode(args.source_mode)
+                if args.paper_ledger is not None:
+                    refs = parse_paper_orders_from_source(
+                        args.paper_ledger,
+                        source_kind=args.paper_source_kind,
+                        strategy_id=args.strategy_id,
+                        code=args.code,
+                        from_day=args.from_day,
+                        to_day=args.to_day,
+                        batch_id=args.batch_id,
+                    )
+                else:
+                    refs = load_paper_references(
+                        args.ledger,
+                        strategy_id=args.strategy_id,
+                        code=args.code,
+                        from_day=args.from_day,
+                        to_day=args.to_day,
+                        batch_id=args.batch_id,
+                    )
+
+                if args.actuals is not None:
+                    base_recs = (
+                        load_records(
+                            args.ledger,
+                            strategy_id=args.strategy_id,
+                            code=args.code,
+                            from_day=args.from_day,
+                            to_day=args.to_day,
+                            batch_id=args.batch_id,
+                        )
+                        if (args.paper_ledger is None or explicit_ledger)
+                        else []
+                    )
+                    check = validate_actual_records_against_references(
+                        args.actuals,
+                        refs,
+                        existing_records=base_recs,
+                    )
+                    if not check["ok"]:
+                        print(json.dumps({"ok": False, "errors": check["errors"]}, ensure_ascii=False))
+                        return 2
+                    recs = [*base_recs, *check["records"]]
+                else:
+                    recs = (
+                        load_records(
+                            args.ledger,
+                            strategy_id=args.strategy_id,
+                            code=args.code,
+                            from_day=args.from_day,
+                            to_day=args.to_day,
+                            batch_id=args.batch_id,
+                        )
+                        if (args.paper_ledger is None or explicit_ledger)
+                        else []
+                    )
+
+            # Apply filters consistently when --demo or --actuals was used
+            refs = [
+                r
+                for r in refs
+                if (not args.strategy_id or r.strategy_id == args.strategy_id)
+                and (not args.code or r.code == args.code)
+                and (not args.from_day or r.trade_day >= args.from_day)
+                and (not args.to_day or r.trade_day <= args.to_day)
+                and (not args.batch_id or r.batch_id == args.batch_id)
+            ]
+            recs = [
+                r
+                for r in recs
+                if (not args.strategy_id or r.strategy_id == args.strategy_id)
+                and (not args.code or r.code == args.code)
+                and (not args.from_day or r.trade_day >= args.from_day)
+                and (not args.to_day or r.trade_day <= args.to_day)
+                and (not args.batch_id or r.batch_id == args.batch_id)
+            ]
+
+            weekly = build_weekly_deviation_report(
+                recs,
+                paper_references=refs,
+                source_mode=source_mode,
+                thresholds=thresholds,
+                span_trading_days=args.span_trading_days,
+            )
+            written = export_weekly_report(
+                weekly,
+                out_dir=args.out_dir,
+                out_json=args.out_json,
+                out_md=args.out_md,
+                input_paths=input_paths,
+            )
+        except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
+            print(_safe_error_message(exc), file=sys.stderr)
+            return 2
+
+        if args.format == "json":
+            print(json.dumps(weekly, ensure_ascii=False, indent=2))
+        elif args.format == "summary":
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "source_mode": weekly["source_mode"],
+                        "is_simulated": weekly["is_simulated"],
+                        "has_actual_records": weekly["has_actual_records"],
+                        "has_executed_fills": weekly["has_executed_fills"],
+                        "has_live_fills": weekly["has_live_fills"],
+                        "status_banner": weekly["status_banner"],
+                        "summary": weekly["summary"],
+                        "written": written,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(render_weekly_markdown(weekly), end="")
         return 0
 
     return 1

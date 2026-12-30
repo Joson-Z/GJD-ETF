@@ -732,6 +732,867 @@ class CheckValidationBundleTests(unittest.TestCase):
         md = (out / "check.md").read_text(encoding="utf-8")
         self.assertIn("手机预览与交互验收", md)
 
+    def _make_real_like_bundle(self, name: str, *, days: int = 4) -> tuple[Path, dict]:
+        """Build an isolated, offline real-like (readonly_local) fixture with zero cloud/personal data."""
+        from tools import paper_forward as pf
+        from tools import paper_forward_benchmark as pfb
+        from tools.paper_forward_strategies import extension_protocol_bundle
+
+        bdir, meta = self._make_bundle(name, days=days, waiting_retries_on_day=None)
+        ledger_p = bdir / cvb.LEDGER_FILENAME
+        site_p = bdir / cvb.SITE_JSON_FILENAME
+        bench_p = bdir / cvb.BENCHMARK_FILENAME
+
+        core_proto = str(pf.full_protocol_bundle()["protocol_sha256"])
+        ext_proto = str(extension_protocol_bundle()["protocol_sha256"])
+        proto_by_sid = {
+            "Q001_TREND_CAP_SHIELD": core_proto,
+            "Q002_TREND_CAP_HUNTER_SHADOW": core_proto,
+            "Q003_NAIVE_MA40_CAP": core_proto,
+            "Q004_LEFT_D_BATCH": ext_proto,
+            "Q005_MOMENTUM_ROTATION": ext_proto,
+        }
+
+        with closing(sqlite3.connect(ledger_p)) as db, db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("UPDATE forward_runs SET note='readonly_local_fixture'")
+            db.execute(
+                "UPDATE forward_market_snapshots SET source_summary='local_fixture', metadata_json='{}'"
+            )
+            for bid, rules_j in db.execute("SELECT batch_id, rules_json FROM forward_batches").fetchall():
+                rules = json.loads(str(rules_j or "[]"))
+                if bid == cvb.TARGET_BATCH_ID:
+                    for r in rules:
+                        sid = str(r.get("strategy_id") or "")
+                        if sid in proto_by_sid:
+                            r["protocol_sha256"] = proto_by_sid[sid]
+                db.execute(
+                    "UPDATE forward_batches SET rules_json=? WHERE batch_id=?",
+                    (json.dumps(rules, ensure_ascii=False), bid),
+                )
+            for sid, psha in proto_by_sid.items():
+                db.execute(
+                    "UPDATE forward_plans SET protocol_sha256=? WHERE instr(plan_key, ?)=1 AND strategy_id=?",
+                    (psha, f"{cvb.TARGET_BATCH_ID}:", sid),
+                )
+                db.execute(
+                    "UPDATE forward_settlements SET protocol_sha256=? WHERE instr(settle_key, ?)=1 AND strategy_id=?",
+                    (psha, f"{cvb.TARGET_BATCH_ID}:", sid),
+                )
+
+        bench_doc = json.loads(bench_p.read_text(encoding="utf-8"))
+        bench_doc["source"] = pfb.URL
+        bench_doc.pop("mode", None)
+        bench_p.write_text(json.dumps(bench_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # Regenerate site JSON after protocol updates, then mark as readonly_local
+        cvb.write_synthetic_site_json(ledger_p, bench_p, site_p, eff_due=meta["due_day"], include_benchmark=True)
+        site_doc = json.loads(site_p.read_text(encoding="utf-8"))
+        site_doc["mode"] = "readonly_local"
+        site_doc["protocol_sha256"] = core_proto
+        site_p.write_text(json.dumps(site_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        return bdir, meta
+
+    def test_real_snapshot_deadline_stale_holiday_intraday_and_future_clock(self) -> None:
+        # 4 trading days: 2026-12-28 .. 2026-12-31 (just before 2027-01-01..2027-01-03 New Year holiday)
+        snap, _ = self._make_real_like_bundle("real_d4", days=4)
+        before = _dir_digests(snap)
+
+        # 1. Exact evening pass after settlement (2026-12-31 22:02 CST)
+        r_ok = cvb.check_validation_bundle(
+            snap,
+            self.root / "out_ok_evening",
+            requested_mode="readonly_local",
+            now=ensure_shanghai(datetime.fromisoformat("2026-12-31T22:02:00+08:00")),
+        )
+        self.assertTrue(r_ok["ok"], r_ok.get("issues"))
+        self.assertEqual(r_ok["mode"], "readonly_local")
+        self.assertEqual(r_ok["snapshot_freshness"]["deadline_check"]["missed_trading_days_count"], 0)
+        self.assertTrue(r_ok["snapshot_freshness"]["deadline_check"]["enforced"])
+
+        # 2. Holiday (2027-01-01) and weekend (2027-01-03) MUST NOT false-alarm as stale
+        for label, ts, exp_type in (
+            ("new_year_holiday", "2027-01-01T12:00:00+08:00", "holiday"),
+            ("new_year_weekend", "2027-01-03T18:00:00+08:00", "weekend"),
+        ):
+            with self.subTest(case=label):
+                r_hol = cvb.check_validation_bundle(
+                    snap,
+                    self.root / f"out_{label}",
+                    requested_mode="readonly_local",
+                    now=ensure_shanghai(datetime.fromisoformat(ts)),
+                )
+                self.assertTrue(r_hol["ok"], r_hol.get("issues"))
+                dchk = r_hol["snapshot_freshness"]["deadline_check"]
+                self.assertEqual(dchk["calendar_day_type"], exp_type)
+                self.assertTrue(dchk["grace_applied"])
+                self.assertEqual(dchk["missed_trading_days_count"], 0)
+
+        # 3. First trading day after holiday (2027-01-04): intraday & evening-window grace MUST NOT false-alarm
+        for label, ts, exp_win in (
+            ("intraday_morning", "2027-01-04T10:30:00+08:00", "intraday_before_evening_window"),
+            ("pre_evening_2059", "2027-01-04T20:59:00+08:00", "intraday_before_evening_window"),
+            ("in_evening_2215", "2027-01-04T22:15:00+08:00", "in_evening_settlement_window"),
+        ):
+            with self.subTest(case=label):
+                r_gr = cvb.check_validation_bundle(
+                    snap,
+                    self.root / f"out_{label}",
+                    requested_mode="readonly_local",
+                    now=ensure_shanghai(datetime.fromisoformat(ts)),
+                )
+                self.assertTrue(r_gr["ok"], r_gr.get("issues"))
+                dchk = r_gr["snapshot_freshness"]["deadline_check"]
+                self.assertEqual(dchk["grace_window"], exp_win)
+                self.assertEqual(dchk["missed_trading_days_count"], 0)
+
+        # 4. After 23:15 evening window on 2027-01-04 (23:20 CST) -> MUST FAIL stale_trade_day_gap!
+        r_stale_1 = cvb.check_validation_bundle(
+            snap,
+            self.root / "out_stale_1d",
+            requested_mode="readonly_local",
+            now=ensure_shanghai(datetime.fromisoformat("2027-01-04T23:20:00+08:00")),
+        )
+        self.assertFalse(r_stale_1["ok"])
+        self.assertIn("stale_trade_day_gap", {i["code"] for i in r_stale_1["issues"]})
+        self.assertEqual(r_stale_1["snapshot_freshness"]["deadline_check"]["missed_trading_days"], ["2027-01-04"])
+
+        # 5. Multi-day stale gap on 2027-01-07 intraday -> 2 missed trading days (01-04, 01-05, 01-06)
+        r_stale_multi = cvb.check_validation_bundle(
+            snap,
+            self.root / "out_stale_multi",
+            requested_mode="readonly_local",
+            now=ensure_shanghai(datetime.fromisoformat("2027-01-07T14:00:00+08:00")),
+        )
+        self.assertFalse(r_stale_multi["ok"])
+        self.assertIn("stale_trade_day_gap", {i["code"] for i in r_stale_multi["issues"]})
+        self.assertEqual(
+            r_stale_multi["snapshot_freshness"]["deadline_check"]["missed_trading_days"],
+            ["2027-01-04", "2027-01-05", "2027-01-06"],
+        )
+
+        # 6. Future snapshot clock: checking on 2026-12-30 or 2026-12-31 10:30 (before 15:00 close) or 21:45 (published 22:00)
+        for label, ts in (
+            ("future_day", "2026-12-30T22:00:00+08:00"),
+            ("before_market_close", "2026-12-31T10:30:00+08:00"),
+            ("future_published_at", "2026-12-31T21:45:00+08:00"),
+        ):
+            with self.subTest(case=label):
+                r_fut = cvb.check_validation_bundle(
+                    snap,
+                    self.root / f"out_{label}",
+                    requested_mode="readonly_local",
+                    now=ensure_shanghai(datetime.fromisoformat(ts)),
+                )
+                self.assertFalse(r_fut["ok"])
+                self.assertIn("future_snapshot_clock", {i["code"] for i in r_fut["issues"]})
+
+        # 7. Uncovered calendar year (2028) -> MUST FAIL calendar_unavailable
+        r_cal = cvb.check_validation_bundle(
+            snap,
+            self.root / "out_cal_2028",
+            requested_mode="readonly_local",
+            now=ensure_shanghai(datetime.fromisoformat("2028-01-05T12:00:00+08:00")),
+        )
+        self.assertFalse(r_cal["ok"])
+        self.assertIn("calendar_unavailable", {i["code"] for i in r_cal["issues"]})
+
+        # Original real-like snapshot files strictly untouched
+        self.assertEqual(_dir_digests(snap), before)
+
+    def test_site_before_settle_and_invalid_snapshot_clock_rejected(self) -> None:
+        base, _ = self._make_real_like_bundle("before_settle_base", days=2)
+        base_site = (base / cvb.SITE_JSON_FILENAME).read_text(encoding="utf-8")
+        check_t = ensure_shanghai(datetime.fromisoformat("2026-12-29T22:02:00+08:00"))
+
+        for cname, pub_val, exp_code in (
+            ("prior_day_ts", "2026-12-28T22:00:00+08:00", "site_before_settle"),
+            ("intraday_ts", "2026-12-29T14:30:00+08:00", "site_before_settle"),
+            ("before_ledger_check", "2026-12-29T20:00:00+08:00", "site_before_settle"),
+            ("missing_ts", "", "invalid_snapshot_clock"),
+        ):
+            with self.subTest(case=cname):
+                snap = self.root / f"bs_{cname}"
+                shutil.copytree(base, snap)
+                doc = json.loads(base_site)
+                doc["published_at"] = pub_val
+                doc["generated_at"] = pub_val
+                doc["last_complete_published_at"] = pub_val
+                (snap / cvb.SITE_JSON_FILENAME).write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+                res = cvb.check_validation_bundle(
+                    snap,
+                    self.root / f"out_bs_{cname}",
+                    requested_mode="readonly_local",
+                    now=check_t,
+                )
+                self.assertFalse(res["ok"])
+                self.assertIn(exp_code, {i["code"] for i in res["issues"]})
+
+    def test_cross_day_splice_legacy_masquerade_and_strict_dir_extra_files_rejected(self) -> None:
+        # 1. Cross-day splice: 4-day ledger paired with Day-2 paper-forward.json (no explicit --as-of-day)
+        snap4, _ = self._make_real_like_bundle("splice_d4", days=4)
+        snap2, _ = self._make_real_like_bundle("splice_d2", days=2)
+        spliced = self.root / "spliced_bundle"
+        shutil.copytree(snap4, spliced)
+        shutil.copy2(snap2 / cvb.SITE_JSON_FILENAME, spliced / cvb.SITE_JSON_FILENAME)
+        r_splice = cvb.check_validation_bundle(
+            spliced,
+            self.root / "out_splice",
+            requested_mode="readonly_local",
+            now=ensure_shanghai(datetime.fromisoformat("2026-12-31T22:02:00+08:00")),
+        )
+        self.assertFalse(r_splice["ok"])
+        self.assertIn("cross_day_snapshot_splice", {i["code"] for i in r_splice["issues"]})
+
+        # 2. Legacy track masquerading as target 5-strategy batch
+        masq = self.root / "legacy_masq"
+        shutil.copytree(snap2, masq)
+        legacy_rules = [
+            {
+                "strategy_id": sid,
+                "rule_version": ver,
+                "role": role,
+                "label": lbl,
+                "protocol_sha256": "legacy-proto",
+                "start_day": cvb.TARGET_FIRST_DAY,
+            }
+            for sid, ver, role, lbl in sv.LEGACY_EXPECTED_RULES
+        ]
+        with closing(sqlite3.connect(masq / cvb.LEDGER_FILENAME)) as db, db:
+            db.execute(
+                "UPDATE forward_batches SET rules_json=? WHERE batch_id=?",
+                (json.dumps(legacy_rules, ensure_ascii=False), cvb.TARGET_BATCH_ID),
+            )
+        r_masq = cvb.check_validation_bundle(
+            masq,
+            self.root / "out_masq",
+            requested_mode="readonly_local",
+            now=ensure_shanghai(datetime.fromisoformat("2026-12-29T22:02:00+08:00")),
+        )
+        self.assertFalse(r_masq["ok"])
+        self.assertIn("legacy_masquerade_as_new_batch", {i["code"] for i in r_masq["issues"]})
+
+        # 3. Strict pf-checked-* directory rejects extra stray files & tampered receipt as_of_day
+        check_t = ensure_shanghai(datetime.fromisoformat("2026-12-31T22:02:00+08:00"))
+        r_pass = cvb.check_validation_bundle(snap4, self.root / "out_strict_pass", requested_mode="readonly_local", now=check_t)
+        self.assertTrue(r_pass["ok"], r_pass.get("issues"))
+        receipt = cvb.snapshot_receipt(snap4, r_pass)
+        self.assertEqual(receipt["as_of_day"], "2026-12-31")
+        self.assertEqual(receipt["last_trusted_day"], "2026-12-31")
+
+        strict_dir = self.root / (cvb.CHECKED_PREFIX + "real4")
+        shutil.copytree(snap4, strict_dir)
+        (strict_dir / cvb.RECEIPT_FILENAME).write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+
+        # Valid strict dir passes
+        r_strict_ok = cvb.check_validation_bundle(
+            strict_dir, self.root / "out_strict_ok", requested_mode="readonly_local", now=check_t
+        )
+        self.assertTrue(r_strict_ok["ok"], r_strict_ok.get("issues"))
+
+        # Extra stray file in pf-checked-* must be rejected
+        stray = strict_dir / "paper_forward.log"
+        stray.write_text("stray log", encoding="utf-8")
+        try:
+            r_stray = cvb.check_validation_bundle(
+                strict_dir, self.root / "out_strict_stray", requested_mode="readonly_local", now=check_t
+            )
+            self.assertFalse(r_stray["ok"])
+            self.assertIn("invalid_snapshot_receipt", {i["code"] for i in r_stray["issues"]})
+        finally:
+            stray.unlink()
+
+        # Receipt with mismatched as_of_day must be rejected
+        bad_receipt = dict(receipt, as_of_day="2026-12-29")
+        (strict_dir / cvb.RECEIPT_FILENAME).write_text(json.dumps(bad_receipt, ensure_ascii=False), encoding="utf-8")
+        r_bad_rec = cvb.check_validation_bundle(
+            strict_dir, self.root / "out_strict_bad_rec", requested_mode="readonly_local", now=check_t
+        )
+        self.assertFalse(r_bad_rec["ok"])
+        self.assertIn("invalid_snapshot_receipt", {i["code"] for i in r_bad_rec["issues"]})
+
+    def test_cli_check_time_and_enforce_freshness_flags(self) -> None:
+        snap, _ = self._make_bundle("cli_fresh_d2", days=2)
+        out = self.root / "out_cli_stale"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cvb.main(
+                [
+                    "--snapshot-dir",
+                    str(snap),
+                    "--out-dir",
+                    str(out),
+                    "--check-time",
+                    "2027-01-05T23:30:00+08:00",
+                    "--enforce-freshness",
+                ]
+            )
+        self.assertEqual(rc, 2)
+        payload = json.loads(buf.getvalue())
+        self.assertFalse(payload["ok"])
+        report = json.loads((out / "check.json").read_text(encoding="utf-8"))
+        self.assertIn("stale_trade_day_gap", {i["code"] for i in report["issues"]})
+        md = (out / "check.md").read_text(encoding="utf-8")
+        self.assertIn("截止日防过期核验", md)
+
+    def test_deadline_freshness_spring_festival_non_trading_cutoff_and_benchmark_clock(self) -> None:
+        # 1. Spring Festival 9-day holiday (2027-02-05..2027-02-13 closed): 2027-02-04 snapshot must NOT false-alarm
+        sf_summary, sf_issues = cvb._evaluate_snapshot_deadline_freshness(
+            check_dt=ensure_shanghai(datetime.fromisoformat("2027-02-13T16:00:00+08:00")),
+            eff_as_of="2027-02-04",
+            last_trusted_day="2027-02-04",
+            raw_site_published_at="2027-02-04T22:00:00+08:00",
+            ledger_checked_at="2027-02-04T21:58:00+08:00",
+            bench_updated_at="2027-02-04T21:15:00+08:00",
+            bench_has_cutoff=True,
+            enforce_freshness=True,
+        )
+        self.assertEqual(sf_issues, [])
+        self.assertEqual(sf_summary["status"], "ok")
+        self.assertEqual(sf_summary["expected_settled_day"], "2027-02-04")
+        self.assertEqual(sf_summary["missed_trading_days_count"], 0)
+        self.assertTrue(sf_summary["grace_applied"])
+
+        # 2. Cutoff on official holiday (2027-01-01) -> non_trading_day_cutoff
+        hol_summary, hol_issues = cvb._evaluate_snapshot_deadline_freshness(
+            check_dt=ensure_shanghai(datetime.fromisoformat("2027-01-02T12:00:00+08:00")),
+            eff_as_of="2027-01-01",
+            last_trusted_day="2027-01-01",
+            raw_site_published_at="2027-01-01T22:00:00+08:00",
+            ledger_checked_at="2027-01-01T21:58:00+08:00",
+            bench_updated_at="2027-01-01T21:15:00+08:00",
+            bench_has_cutoff=True,
+            enforce_freshness=True,
+        )
+        self.assertIn("non_trading_day_cutoff", {i["code"] for i in hol_issues})
+        self.assertEqual(hol_summary["status"], "failed")
+
+        # 3. H00300 updated before 15:00 close -> benchmark_before_settle
+        bm_summary, bm_issues = cvb._evaluate_snapshot_deadline_freshness(
+            check_dt=ensure_shanghai(datetime.fromisoformat("2026-12-31T22:05:00+08:00")),
+            eff_as_of="2026-12-31",
+            last_trusted_day="2026-12-31",
+            raw_site_published_at="2026-12-31T22:00:00+08:00",
+            ledger_checked_at="2026-12-31T21:58:00+08:00",
+            bench_updated_at="2026-12-31T14:20:00+08:00",
+            bench_has_cutoff=True,
+            enforce_freshness=True,
+        )
+        self.assertIn("benchmark_before_settle", {i["code"] for i in bm_issues})
+        self.assertEqual(bm_summary["status"], "failed")
+
+    def test_reconciliation_integrity_blocks_short_slots_missing_day_conflict_and_health_lagging(self) -> None:
+        base, _ = self._make_real_like_bundle("rec_int_base", days=2)
+        check_now = ensure_shanghai(datetime.fromisoformat("2026-12-30T09:15:00+08:00"))
+
+        # Positive control passes
+        ctrl = cvb.check_validation_bundle(
+            base, self.root / "out_rec_ctrl", requested_mode="readonly_local", now=check_now
+        )
+        self.assertTrue(ctrl["ok"], ctrl.get("issues"))
+        self.assertEqual(ctrl["summary"]["verified_common_days"], 2)
+
+        def run_mutated(tag: str, mutator):
+            snap = self.root / f"rec_{tag}"
+            shutil.copytree(base, snap)
+            with closing(sqlite3.connect(snap / cvb.LEDGER_FILENAME)) as db, db:
+                mutator(db)
+            return cvb.check_validation_bundle(
+                snap, self.root / f"out_rec_{tag}", requested_mode="readonly_local", now=check_now
+            )
+
+        # 1. Day 2 complete reconciliation recorded as 24/25 -> blocked + PF_BATCH_LAGGING
+        r_24_d2 = run_mutated(
+            "24_d2",
+            lambda db: db.execute(
+                "UPDATE forward_reconciliations SET settled_count=24 WHERE batch_id=? AND due_day='2026-12-29' AND status='complete'",
+                (cvb.TARGET_BATCH_ID,),
+            ),
+        )
+        self.assertFalse(r_24_d2["ok"])
+        codes_24_d2 = {i["code"] for i in r_24_d2["issues"]}
+        self.assertIn("reconciliation_slot_count_mismatch", codes_24_d2)
+        self.assertIn("paper_forward_health_unhealthy", codes_24_d2)
+        self.assertEqual(
+            r_24_d2["snapshot_freshness"]["health_at_snapshot_time"]["error_code"],
+            "PF_BATCH_LAGGING",
+        )
+
+        # 2. Day 1 complete reconciliation recorded as 24/25 (even when Day 2 is 25/25) -> blocked
+        r_24_d1 = run_mutated(
+            "24_d1",
+            lambda db: db.execute(
+                "UPDATE forward_reconciliations SET settled_count=24 WHERE batch_id=? AND due_day='2026-12-28' AND status='complete'",
+                (cvb.TARGET_BATCH_ID,),
+            ),
+        )
+        self.assertFalse(r_24_d1["ok"])
+        self.assertIn("reconciliation_slot_count_mismatch", {i["code"] for i in r_24_d1["issues"]})
+
+        # 3. Missing Day 2 reconciliation row -> blocked + PF_BATCH_LAGGING
+        r_del_d2 = run_mutated(
+            "del_d2",
+            lambda db: db.execute(
+                "DELETE FROM forward_reconciliations WHERE batch_id=? AND due_day='2026-12-29'",
+                (cvb.TARGET_BATCH_ID,),
+            ),
+        )
+        self.assertFalse(r_del_d2["ok"])
+        codes_del_d2 = {i["code"] for i in r_del_d2["issues"]}
+        self.assertIn("missing_reconciliation_record", codes_del_d2)
+        self.assertIn("paper_forward_health_unhealthy", codes_del_d2)
+
+        # 4. Missing Day 1 reconciliation row in 2-day bundle -> blocked
+        r_del_d1 = run_mutated(
+            "del_d1",
+            lambda db: db.execute(
+                "DELETE FROM forward_reconciliations WHERE batch_id=? AND due_day='2026-12-28'",
+                (cvb.TARGET_BATCH_ID,),
+            ),
+        )
+        self.assertFalse(r_del_d1["ok"])
+        self.assertIn("missing_reconciliation_record", {i["code"] for i in r_del_d1["issues"]})
+
+        # 5. Conflicting waiting row appended after complete on Day 2 -> blocked
+        r_conflict = run_mutated(
+            "conflict_wait_after_complete",
+            lambda db: db.execute(
+                """INSERT INTO forward_reconciliations VALUES(
+                    'rec-conflict-d2','2026-12-29T21:30:00+08:00',?,'2026-12-29','waiting',75,
+                    25,0,0,25,0,'2026-12-28','sim-snap-2026-12-29','[]','',1
+                )""",
+                (cvb.TARGET_BATCH_ID,),
+            ),
+        )
+        self.assertFalse(r_conflict["ok"])
+        self.assertIn("reconciliation_conflict", {i["code"] for i in r_conflict["issues"]})
+
+        # 6. Complete row without snapshot_id credential -> blocked
+        r_nosnap = run_mutated(
+            "no_snapshot_cred",
+            lambda db: db.execute(
+                "UPDATE forward_reconciliations SET snapshot_id='' WHERE batch_id=? AND due_day='2026-12-29'",
+                (cvb.TARGET_BATCH_ID,),
+            ),
+        )
+        self.assertFalse(r_nosnap["ok"])
+        self.assertIn("missing_market_snapshot", {i["code"] for i in r_nosnap["issues"]})
+
+        # 7. Fill count mismatch in reconciliation -> blocked
+        r_fills = run_mutated(
+            "fill_mismatch",
+            lambda db: db.execute(
+                "UPDATE forward_reconciliations SET trade_fill_count=trade_fill_count+3 WHERE batch_id=? AND due_day='2026-12-29'",
+                (cvb.TARGET_BATCH_ID,),
+            ),
+        )
+        self.assertFalse(r_fills["ok"])
+        self.assertIn("reconciliation_fill_count_mismatch", {i["code"] for i in r_fills["issues"]})
+
+        # 8. Legacy batch lagging triggers PF_BATCH_LAGGING -> blocked
+        r_leg_lag = run_mutated(
+            "legacy_lag",
+            lambda db: db.execute(
+                "DELETE FROM forward_reconciliations WHERE batch_id='pf-legacy-sim' AND due_day='2026-12-29'"
+            ),
+        )
+        self.assertFalse(r_leg_lag["ok"])
+        self.assertIn("paper_forward_health_unhealthy", {i["code"] for i in r_leg_lag["issues"]})
+        self.assertEqual(
+            r_leg_lag["snapshot_freshness"]["health_at_snapshot_time"]["error_code"],
+            "PF_BATCH_LAGGING",
+        )
+
+    def test_next_plan_snapshot_chain_and_simulated_marker_variants_rejected(self) -> None:
+        base, _ = self._make_real_like_bundle("r7_chain_base", days=2)
+        check_now = ensure_shanghai(datetime.fromisoformat("2026-12-30T09:15:00+08:00"))
+        prefix = f"{cvb.TARGET_BATCH_ID}:"
+
+        def run_mutated(tag: str, mutator, site_mutator=None):
+            snap = self.root / f"r7_{tag}"
+            shutil.copytree(base, snap)
+            with closing(sqlite3.connect(snap / cvb.LEDGER_FILENAME)) as db, db:
+                mutator(db)
+            if site_mutator is not None:
+                sp = snap / cvb.SITE_JSON_FILENAME
+                doc = json.loads(sp.read_text(encoding="utf-8"))
+                site_mutator(doc)
+                sp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            return cvb.check_validation_bundle(
+                snap, self.root / f"out_r7_{tag}", requested_mode="readonly_local", now=check_now
+            )
+
+        ctrl = run_mutated("ctrl", lambda db: None)
+        self.assertTrue(ctrl["ok"], ctrl.get("issues"))
+
+        last_plan = (
+            "SELECT rowid FROM forward_plans WHERE instr(plan_key, ?)=1 "
+            "AND target_day=(SELECT MAX(target_day) FROM forward_plans WHERE instr(plan_key, ?)=1) LIMIT 1"
+        )
+        res = run_mutated(
+            "plan_24",
+            lambda db: db.execute(
+                "DELETE FROM forward_plans WHERE rowid=(" + last_plan + ")", (prefix, prefix)
+            ),
+        )
+        self.assertFalse(res["ok"])
+        self.assertIn("next_plan_slot_mismatch", {i["code"] for i in res["issues"]})
+
+        res = run_mutated(
+            "plan_wrong_identity",
+            lambda db: db.execute(
+                "UPDATE forward_plans SET strategy_id='Q999_UNKNOWN' WHERE rowid=(" + last_plan + ")",
+                (prefix, prefix),
+            ),
+        )
+        self.assertFalse(res["ok"])
+
+        def settle_before_snapshot(db):
+            row = db.execute(
+                "SELECT MIN(settled_at) FROM forward_settlements WHERE instr(settle_key, ?)=1 AND target_day='2026-12-29'",
+                (prefix,),
+            ).fetchone()
+            later = datetime.fromisoformat(str(row[0])) + timedelta(minutes=10)
+            db.execute(
+                "UPDATE forward_market_snapshots SET captured_at=? WHERE as_of_day='2026-12-29'",
+                (later.isoformat(timespec="seconds"),),
+            )
+
+        res = run_mutated("settle_before_snapshot", settle_before_snapshot)
+        self.assertFalse(res["ok"])
+        self.assertTrue(
+            {"settlement_before_snapshot", "reconciliation_time_chain_invalid"} & {i["code"] for i in res["issues"]}
+        )
+
+        def snap_codes(db):
+            db.execute(
+                "UPDATE forward_market_snapshots SET codes_json='[\"510300\"]' WHERE as_of_day='2026-12-29'"
+            )
+
+        res = run_mutated("snapshot_codes", snap_codes)
+        self.assertFalse(res["ok"])
+        self.assertIn("snapshot_codes_mismatch", {i["code"] for i in res["issues"]})
+
+        meta_variants = {
+            "meta_nospace": '{"mode":"simulated"}',
+            "meta_case": '{"Mode": "Simulated"}',
+            "meta_nested_flag": '{"inputs": {"Simulated": "true"}}',
+            "meta_list": '[{"source_mode": "synthetic-feed"}]',
+        }
+        for tag, meta in meta_variants.items():
+            res = run_mutated(
+                tag,
+                lambda db, m=meta: db.execute(
+                    "UPDATE forward_market_snapshots SET metadata_json=? WHERE as_of_day='2026-12-29'", (m,)
+                ),
+            )
+            self.assertFalse(res["ok"], tag)
+
+        res = run_mutated(
+            "src_variant",
+            lambda db: db.execute(
+                "UPDATE forward_market_snapshots SET source_summary='Synthetic-Feed' WHERE as_of_day='2026-12-29'"
+            ),
+        )
+        self.assertFalse(res["ok"])
+        for tag, mut in {
+            "site_sandbox": lambda d: d.update(mode="sandbox"),
+            "site_flag_str": lambda d: d.update(simulated="true"),
+        }.items():
+            res = run_mutated(tag, lambda db: None, mut)
+            self.assertFalse(res["ok"], tag)
+
+    def test_real_mode_forbids_freshness_opt_out_and_strict_timestamps(self) -> None:
+        check_now = ensure_shanghai(datetime.fromisoformat("2026-12-30T09:15:00+08:00"))
+        snap4, _ = self._make_real_like_bundle("real_optout_d4", days=4)
+
+        # 1. Real mode MUST NOT allow enforce_freshness=False (both explicit and auto-detected)
+        with self.assertRaises(ValueError):
+            cvb.check_validation_bundle(
+                snap4,
+                self.root / "out_optout_explicit",
+                requested_mode="readonly_local",
+                now=check_now,
+                enforce_freshness=False,
+            )
+        with self.assertRaises(ValueError):
+            cvb.check_validation_bundle(
+                snap4,
+                self.root / "out_optout_auto",
+                requested_mode=None,
+                now=check_now,
+                enforce_freshness=False,
+            )
+
+        base2, _ = self._make_real_like_bundle("strict_ts_base", days=2)
+
+        # 2. Invalid / naive / empty benchmark updated_at MUST be rejected
+        for label, bad_ts in (
+            ("empty", ""),
+            ("garbage", "not-a-timestamp"),
+            ("date_only", "2026-12-29"),
+            ("naive_no_tz", "2026-12-29T21:10:00"),
+        ):
+            with self.subTest(bench_clock=label):
+                snap = self.root / f"bench_ts_{label}"
+                shutil.copytree(base2, snap)
+                bp = snap / cvb.BENCHMARK_FILENAME
+                bdoc = json.loads(bp.read_text(encoding="utf-8"))
+                bdoc["updated_at"] = bad_ts
+                bp.write_text(json.dumps(bdoc, ensure_ascii=False), encoding="utf-8")
+                res = cvb.check_validation_bundle(
+                    snap, self.root / f"out_bench_ts_{label}", requested_mode="readonly_local", now=check_now
+                )
+                self.assertFalse(res["ok"])
+                self.assertIn("invalid_benchmark_clock", {i["code"] for i in res["issues"]})
+
+        # 3. Invalid / naive / empty ledger checked_at MUST be rejected
+        for label, bad_ts in (
+            ("empty", ""),
+            ("garbage", "bad-clock"),
+            ("date_only", "2026-12-29"),
+            ("naive_no_tz", "2026-12-29T21:12:00"),
+        ):
+            with self.subTest(ledger_clock=label):
+                snap = self.root / f"ledger_ts_{label}"
+                shutil.copytree(base2, snap)
+                with closing(sqlite3.connect(snap / cvb.LEDGER_FILENAME)) as db, db:
+                    db.execute(
+                        "UPDATE forward_reconciliations SET checked_at=? WHERE batch_id=? AND due_day='2026-12-29'",
+                        (bad_ts, cvb.TARGET_BATCH_ID),
+                    )
+                res = cvb.check_validation_bundle(
+                    snap, self.root / f"out_ledger_ts_{label}", requested_mode="readonly_local", now=check_now
+                )
+                self.assertFalse(res["ok"])
+                self.assertIn("invalid_ledger_clock", {i["code"] for i in res["issues"]})
+
+        # 4. Naive site published_at (missing timezone) MUST be rejected
+        snap_naive_site = self.root / "naive_site_ts"
+        shutil.copytree(base2, snap_naive_site)
+        sp = snap_naive_site / cvb.SITE_JSON_FILENAME
+        sdoc = json.loads(sp.read_text(encoding="utf-8"))
+        sdoc["published_at"] = "2026-12-29T22:00:00"
+        sdoc["generated_at"] = "2026-12-29T22:00:00"
+        sdoc["last_complete_published_at"] = "2026-12-29T22:00:00"
+        sp.write_text(json.dumps(sdoc, ensure_ascii=False), encoding="utf-8")
+        r_naive_site = cvb.check_validation_bundle(
+            snap_naive_site, self.root / "out_naive_site", requested_mode="readonly_local", now=check_now
+        )
+        self.assertFalse(r_naive_site["ok"])
+        self.assertIn("invalid_snapshot_clock", {i["code"] for i in r_naive_site["issues"]})
+
+        # 5. Pre-close reconciliation (14:55 before 15:00 close) MUST be rejected
+        snap_early = self.root / "early_1455"
+        shutil.copytree(base2, snap_early)
+        with closing(sqlite3.connect(snap_early / cvb.LEDGER_FILENAME)) as db, db:
+            db.execute(
+                "UPDATE forward_reconciliations SET checked_at='2026-12-29T14:55:00+08:00' WHERE batch_id=? AND due_day='2026-12-29'",
+                (cvb.TARGET_BATCH_ID,),
+            )
+        r_early = cvb.check_validation_bundle(
+            snap_early, self.root / "out_early_1455", requested_mode="readonly_local", now=check_now
+        )
+        self.assertFalse(r_early["ok"])
+        self.assertIn("reconciliation_before_close", {i["code"] for i in r_early["issues"]})
+
+        # 6. Future / pre-close / naive market_snapshot captured_at MUST be rejected
+        for label, bad_cap, exp_code in (
+            ("future_captured_at", "2026-12-30T10:30:00+08:00", "future_snapshot_clock"),
+            ("before_close_captured_at", "2026-12-29T14:50:00+08:00", "snapshot_captured_before_close"),
+            ("naive_captured_at", "2026-12-29T21:05:00", "invalid_snapshot_captured_at"),
+        ):
+            with self.subTest(captured_at=label):
+                snap = self.root / f"cap_{label}"
+                shutil.copytree(base2, snap)
+                with closing(sqlite3.connect(snap / cvb.LEDGER_FILENAME)) as db, db:
+                    db.execute(
+                        "UPDATE forward_market_snapshots SET captured_at=? WHERE as_of_day='2026-12-29'",
+                        (bad_cap,),
+                    )
+                res = cvb.check_validation_bundle(
+                    snap, self.root / f"out_cap_{label}", requested_mode="readonly_local", now=check_now
+                )
+                self.assertFalse(res["ok"])
+                self.assertIn(exp_code, {i["code"] for i in res["issues"]})
+
+        # 7. Inverted / late cross-day time chain (Day 1 completed after Day 2 09:25 witness deadline) -> rejected
+        snap_chain = self.root / "bad_time_chain"
+        shutil.copytree(base2, snap_chain)
+        with closing(sqlite3.connect(snap_chain / cvb.LEDGER_FILENAME)) as db, db:
+            db.execute(
+                "UPDATE forward_reconciliations SET checked_at='2026-12-29T10:00:00+08:00' WHERE batch_id=? AND due_day='2026-12-28'",
+                (cvb.TARGET_BATCH_ID,),
+            )
+        r_chain = cvb.check_validation_bundle(
+            snap_chain, self.root / "out_bad_chain", requested_mode="readonly_local", now=check_now
+        )
+        self.assertFalse(r_chain["ok"])
+        self.assertIn("reconciliation_time_chain_invalid", {i["code"] for i in r_chain["issues"]})
+
+        # 8. CLI --check-time without timezone MUST be rejected with exit code 2
+        buf_err = io.StringIO()
+        with redirect_stderr(buf_err):
+            rc = cvb.main(
+                [
+                    "--snapshot-dir",
+                    str(base2),
+                    "--out-dir",
+                    str(self.root / "out_cli_naive"),
+                    "--check-time",
+                    "2026-12-30T09:15:00",
+                ]
+            )
+        self.assertEqual(rc, 2)
+
+    def test_next_day_catchup_legal_retries_and_holiday_no_false_alarm(self) -> None:
+        # Next-day morning remediation catch-up on Day 1 (3 waiting retries -> complete at 2026-12-29 08:55 CST),
+        # followed by normal Day 2 settlement at 2026-12-29 21:12 CST.
+        snap, _ = self._make_real_like_bundle("catchup_d2", days=2)
+        with closing(sqlite3.connect(snap / cvb.LEDGER_FILENAME)) as db, db:
+            # Capture Day 1 snapshot on next morning 08:54 CST, settle at 08:55 CST, plans for Day 2 at 08:55 (< 09:25)
+            db.execute(
+                "UPDATE forward_market_snapshots SET captured_at='2026-12-29T08:54:00+08:00' WHERE as_of_day='2026-12-28'"
+            )
+            db.execute(
+                "UPDATE forward_settlements SET settled_at='2026-12-29T08:55:00+08:00' WHERE target_day='2026-12-28'"
+            )
+            db.execute(
+                "UPDATE forward_plans SET created_at='2026-12-29T08:55:00+08:00' WHERE target_day='2026-12-29'"
+            )
+            existing_rows = [
+                tuple(r)
+                for r in db.execute(
+                    """SELECT reconcile_id, checked_at, batch_id, due_day, status, exit_code,
+                              expected_count, settled_count, trade_fill_count,
+                              next_plan_expected, next_plan_actual, latest_complete_day,
+                              snapshot_id, issues_json, next_retry_at, retry_count
+                       FROM forward_reconciliations
+                       WHERE batch_id=? ORDER BY due_day ASC, rowid ASC""",
+                    (cvb.TARGET_BATCH_ID,),
+                ).fetchall()
+            ]
+            db.execute("DELETE FROM forward_reconciliations WHERE batch_id=?", (cvb.TARGET_BATCH_ID,))
+            for idx, w_ts in enumerate(
+                (
+                    "2026-12-28T21:15:00+08:00",
+                    "2026-12-28T22:30:00+08:00",
+                    "2026-12-29T08:45:00+08:00",
+                ),
+                start=1,
+            ):
+                db.execute(
+                    "INSERT INTO forward_reconciliations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        f"wait-d1-{idx}",
+                        w_ts,
+                        cvb.TARGET_BATCH_ID,
+                        "2026-12-28",
+                        "waiting",
+                        75,
+                        25,
+                        0,
+                        0,
+                        25,
+                        0,
+                        cvb.TARGET_BASELINE_DAY,
+                        "",
+                        '[{"code":"missing_shares","key":"510300","message":"等待份额补齐"}]',
+                        "2026-12-29T08:55:00+08:00",
+                        idx,
+                    ),
+                )
+            for row in existing_rows:
+                vals = list(row)
+                if vals[3] == "2026-12-28" and vals[4] == "complete":
+                    vals[1] = "2026-12-29T08:55:00+08:00"
+                    vals[15] = 3
+                db.execute("INSERT INTO forward_reconciliations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", tuple(vals))
+
+        res = cvb.check_validation_bundle(
+            snap,
+            self.root / "out_catchup_d2",
+            requested_mode="readonly_local",
+            now=ensure_shanghai(datetime.fromisoformat("2026-12-30T09:15:00+08:00")),
+        )
+        self.assertTrue(res["ok"], res.get("issues"))
+        self.assertEqual(res["summary"]["verified_common_days"], 2)
+        wsum = res["ledger_audit"]["waiting_retry_summary"]
+        self.assertEqual(wsum["waiting_rows_total"], 3)
+        self.assertEqual(wsum["days_with_waiting_then_complete"], ["2026-12-28"])
+        self.assertTrue(wsum["waiting_days_counted_once"])
+
+    def test_verify_bundle_for_publish_unified_gate_contract(self) -> None:
+        check_now = ensure_shanghai(datetime.fromisoformat("2026-12-30T09:15:00+08:00"))
+        snap_ok, _ = self._make_real_like_bundle("pub_ok_d2", days=2)
+
+        # 1. Valid real-like bundle passes production slot with complete publish_binding
+        r_ok = cvb.verify_bundle_for_publish(
+            snap_ok, self.root / "out_pub_ok", slot="production", now=check_now
+        )
+        self.assertTrue(r_ok["ok"], r_ok.get("issues"))
+        pb = r_ok["publish_binding"]
+        self.assertTrue(pb["ok"])
+        self.assertEqual(pb["slot"], "production")
+        self.assertEqual(pb["mode"], "readonly_local")
+        self.assertEqual(pb["batch_id"], cvb.TARGET_BATCH_ID)
+        self.assertEqual(pb["as_of_day"], "2026-12-29")
+        self.assertEqual(pb["last_trusted_day"], "2026-12-29")
+        self.assertEqual(pb["expected_settled_day"], "2026-12-29")
+        self.assertEqual(pb["verified_common_days"], 2)
+        self.assertTrue(pb["benchmark_available"])
+        self.assertTrue(pb["freshness_enforced"])
+        self.assertTrue(pb["inputs_unchanged"])
+        self.assertEqual(pb["input_sha256"], _dir_digests(snap_ok))
+
+        # 2. Extra stray file in snapshot_dir MUST be rejected
+        snap_extra = self.root / "pub_extra"
+        shutil.copytree(snap_ok, snap_extra)
+        (snap_extra / "stray_notes.txt").write_text("unauthorized", encoding="utf-8")
+        r_extra = cvb.verify_bundle_for_publish(
+            snap_extra, self.root / "out_pub_extra", slot="production", now=check_now
+        )
+        self.assertFalse(r_extra["ok"])
+        self.assertIn("extra_snapshot_files", r_extra["publish_binding"]["issue_codes"])
+
+        # 3. Simulated input targeting production slot MUST be rejected
+        snap_sim, _ = self._make_bundle("pub_sim_d2", days=2)
+        r_sim_prod = cvb.verify_bundle_for_publish(
+            snap_sim, self.root / "out_pub_sim_prod", slot="production", now=check_now
+        )
+        self.assertFalse(r_sim_prod["ok"])
+        self.assertIn("simulated_in_production_slot", r_sim_prod["publish_binding"]["issue_codes"])
+        self.assertIn("simulated_marked_as_real", r_sim_prod["publish_binding"]["issue_codes"])
+
+        # 4. Stale (1-day) & future (4-day) bundles rejected identically to check_validation_bundle
+        snap_stale, _ = self._make_real_like_bundle("pub_stale_d1", days=1)
+        r_stale = cvb.verify_bundle_for_publish(
+            snap_stale, self.root / "out_pub_stale", slot="production", now=check_now
+        )
+        self.assertFalse(r_stale["ok"])
+        self.assertIn("stale_trade_day_gap", r_stale["publish_binding"]["issue_codes"])
+
+        snap_fut, _ = self._make_real_like_bundle("pub_fut_d4", days=4)
+        r_fut = cvb.verify_bundle_for_publish(
+            snap_fut, self.root / "out_pub_fut", slot="production", now=check_now
+        )
+        self.assertFalse(r_fut["ok"])
+        self.assertIn("future_snapshot_clock", r_fut["publish_binding"]["issue_codes"])
+
+        # 5. Invalid receipt rejected
+        snap_bad_rec = self.root / "pub_bad_rec"
+        shutil.copytree(snap_ok, snap_bad_rec)
+        (snap_bad_rec / cvb.RECEIPT_FILENAME).write_text("{}", encoding="utf-8")
+        r_bad_rec = cvb.verify_bundle_for_publish(
+            snap_bad_rec, self.root / "out_pub_bad_rec", slot="production", now=check_now
+        )
+        self.assertFalse(r_bad_rec["ok"])
+        self.assertIn("invalid_snapshot_receipt", r_bad_rec["publish_binding"]["issue_codes"])
+
+        # 6. Unsupported slot raises ValueError
+        with self.assertRaises(ValueError):
+            cvb.verify_bundle_for_publish(snap_ok, self.root / "out_pub_bad_slot", slot="canary", now=check_now)
+
 
 if __name__ == "__main__":
     unittest.main()
