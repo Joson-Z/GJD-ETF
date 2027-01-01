@@ -133,7 +133,10 @@ def _explain(days, qty, trades, prices, dividends, nav):
 def reconstruct(raw, short_id, days, seed, closes):
     """Independent per-code share, cash, fee, lot, dividend and close-value reconciliation."""
     _check_run(raw, days, seed)
-    sid, version = PAIR[short_id]
+    registered = {sid[:4]: (sid, version) for sid, version, *_ in replay.pf.ALL_REGISTERED_RULES}
+    check(short_id in registered and len(registered) == 5 and
+          all(registered.get(k) == v for k, v in PAIR.items()), "strategy_identity")
+    sid, version = registered[short_id]
     data = raw["strategies"][sid]
     daily, fills = data["daily"], data["fills"]
     check(data["version"] == version and [d["day"] for d in daily] == list(days[1:]), "strategy_dates")
@@ -183,6 +186,10 @@ def reconstruct(raw, short_id, days, seed, closes):
     check(dividends == data["with_dividends"], "dividend_drift")
     reserve = TOTAL-base_value
     nav = tuple((dividends["equity_by_day"][d]+reserve)/TOTAL for d in days)
+    # The dividend ledger stores amounts to six decimal places. Check the funded
+    # base and cash reserve first, then use the exact unit index at inception.
+    check(math.isclose(nav[0], 1., rel_tol=0., abs_tol=1e-14), "opening_balance")
+    nav = (1., *nav[1:])
     check(all(math.isfinite(v) and v > 0 and 0 <= risk <= v+1e-9
               for v, risk in zip(nav, invested, strict=True)), "invalid_risk_path")
     contrib = {c: (daily[-1]["equity_per_code"][c]-seed)/TOTAL for c in CODES}
@@ -205,11 +212,18 @@ def sigma(curve):
 
 def budgets(curves, *, seed=SEED):
     """Estimated one-day risk only. No evaluation returns, ex-post matching or leverage."""
-    check(set(curves) == set(PAIR) and len({len(c) for c in curves.values()}) == 1, "unaligned_estimates")
-    risks = {s: sigma(curves[s]) for s in PAIR}
+    return pair_budgets(curves, "Q002", seed=seed)
+
+
+def pair_budgets(curves, challenger, *, seed=SEED):
+    """Frozen forecast rule shared by two separately registered comparisons against Q003."""
+    keys = (challenger, "Q003")
+    check(challenger in ("Q001", "Q002") and set(curves) == set(keys)
+          and len({len(c) for c in curves.values()}) == 1, "unaligned_estimates")
+    risks = {s: sigma(curves[s]) for s in keys}
     target = min(risks.values())
     amounts = {}
-    for s in PAIR:
+    for s in keys:
         with localcontext(Context(prec=50)):
             value = Decimal(str(seed))*Decimal(str(target))/Decimal(str(risks[s]))
             amounts[s] = float(value.quantize(Decimal(".01"), rounding=ROUND_FLOOR))

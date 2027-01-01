@@ -31,6 +31,7 @@
 | 全市场雷达（本地待审） | [采集](tools/market_radar_fetch.py) → [独立库](tools/market_radar_store.py) → [增量校验](tools/market_radar_incremental.py) → [日更](tools/market_radar_data.py) → [导出](tools/market_radar.py) → [首页](tools/app.html) | [数据测试](tests/test_market_radar_data.py)、[增量测试](tests/test_market_radar_incremental.py)、[指标测试](tests/test_market_radar.py)、[手机验收](tools/check_market_radar_ui.py)、[审批单](ai-plan/观潮-全市场雷达-部署审批单.md) |
 | 五策略稳健性复核（离线） | [成本、回撤和收益集中度](tools/strategy_robustness.py) | [反例测试](tests/test_strategy_robustness.py)、[口径和结果](ai-plan/观潮-五策略稳健性复核.md) |
 | Q002 与 Q003 期初风险预算对照 | [独立重算整手、成本和逐日损益](tools/strategy_risk_pair.py) → [本机交互对照](tools/strategy_risk_view.py) | [方法](ai-plan/观潮-Q002与Q003同风险复核方案.md)、[结论](Doc/Q002与Q003同风险复核.md)、[反例](tests/test_strategy_risk_pair.py)。固定两段已知历史，不写前瞻 |
+| 护盾、左侧与轮动分项复核 | [隔离回放](tools/strategy_event_study.py) → [下行、轮次、换仓与重叠](tools/strategy_events.py) → [离线交互页](tools/strategy_event_view.py) | [登记方案](ai-plan/观潮-护盾左侧与轮动分项复核方案.md)、[复核结论](Doc/护盾左侧与轮动分项复核.md)、[反例](tests/test_strategy_events.py)。已知历史，不改原规则 |
 | 修改定时简报 | [调度与命令](etf_monitor/__main__.py) → [生成与保存](etf_monitor/report.py) → [短版](etf_monitor/outlook.py) | [短版测试](tests/test_outlook.py)、原文与短版的日期 |
 | 修改 QQ 投递 | [投递状态](etf_monitor/push.py)、[QQ 客户端](etf_monitor/qq.py) | [监控测试](tests/test_monitor.py)、同一时点不重复发送 |
 | 场外基金退出复核 | `etf_monitor/fund_review.py`、[检查与停用](README.md#场外基金仓位复核) | `tests/test_fund_review.py`，同日净值、只退不进、4只合并总览 |
