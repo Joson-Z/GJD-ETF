@@ -141,6 +141,55 @@ class BriefCases(unittest.TestCase):
         self.assertIn("本人登记实际成交", filled.action)
         self.assertFalse(self.report([signal()], previous=filled, cutoff_at=FUTURE).open_items)
 
+    def test_reconciliation_requires_both_endpoints_for_green(self):
+        for missing, message in (({"prior"}, "期初"), ({"close"}, "期末"),
+                                 ({"prior", "close"}, "期初、期末")):
+            with self.subTest(missing=missing):
+                path = self.folder / ("missing-" + str(len(message)) + message + ".sqlite")
+                with Ledger(path) as writer:
+                    writer.append([r for r in rows() if r["event_id"] not in missing])
+                with Ledger(path, readonly=True) as reader:
+                    result = from_bundle(reader, bundle())
+                    self.assertEqual(result.status, "GREY")
+                    self.assertIn(message + "缺对账凭据", "".join(result.unknown_scope))
+                    self.assertNotIn("无需打开交易软件", render_markdown(result))
+                    red = from_bundle(reader, bundle("red"))
+                    self.assertEqual(red.status, "RED")
+                    self.assertIn(message + "缺对账凭据", "".join(red.unknown_scope))
+
+    def test_terminal_survives_empty_rounds_and_does_not_expire_into_a_warning(self):
+        for source, stage in (("five_strategies", "paper_settled"), ("registered_plans", "actual_filled")):
+            event = signal(source=source, stage="triggered")
+            done = signal(source=source, stage=stage, observed_at=LATER,
+                          expires_at=LATER, next_check=None)
+            original = self.report([event])
+            settled = self.report([done], previous=original, cutoff_at=LATER)
+            self.assertEqual(len(settled.new_events), 1)
+            self.assertFalse(settled.open_items)
+            for batch in ([], [], [event], [done], [done, event]):
+                settled = self.report(batch, previous=settled, cutoff_at=FUTURE)
+                self.assertEqual(settled.status, "GREEN")
+                self.assertEqual([s.stage for s in settled.closed_signals], [stage])
+                self.assertFalse(settled.items or settled.new_events or settled.expired_signals)
+            retry = dict(event, observed_at=FUTURE, next_check=None)
+            for batch in ([retry, done], [done, retry]):
+                with self.assertRaises(LedgerError):
+                    self.report(batch, cutoff_at=FUTURE)
+            with self.assertRaises(LedgerError):
+                self.report([retry], previous=settled, cutoff_at=FUTURE)
+            fresh = self.report([dict(retry, signal_id="new-plan")], previous=settled, cutoff_at=FUTURE)
+            self.assertEqual(len(fresh.new_events), 1)
+
+    def test_bundle_does_not_follow_signal_paths_or_import_fills_from_public_channel(self):
+        for field in ("signals", "registered_plans"):
+            for bad in ("other.json", ["other.json"], {"signals": []}):
+                with self.assertRaises(LedgerError):
+                    from_bundle(self.reader, dict(bundle(), **{field: bad}))
+        with self.assertRaises(LedgerError):
+            from_bundle(self.reader, dict(bundle(), signals=[signal(stage="actual_filled")]))
+        valid = from_bundle(self.reader, dict(bundle(), registered_plans=[signal(stage="actual_filled")]))
+        self.assertIn("本人登记实际成交", valid.action)
+
     def test_expired_red_never_fires_and_future_cannot_replace_visible_row(self):
         stale = signal(stage="triggered", expires_at=EXPIRED, next_check=None)
         future = signal(observed_at=LATER, stage="triggered")

@@ -56,6 +56,7 @@ class SignalMatch:
     open_items: tuple[Item, ...]
     new_events: tuple[Item, ...]
     expired_signals: tuple[Signal, ...]
+    closed_signals: tuple[Signal, ...]
     filtered_count: int
     unregistered: tuple[str, ...]
     exit_symbols: tuple[str, ...]
@@ -173,13 +174,17 @@ def _prior(items, cutoff):
 
 
 def match_signals(snapshot, risk, signals=(), *, registered_plans=(), prior_open_items=(),
-                  prior_expired=(), cutoff_at=None, include_amounts=False):
+                  prior_expired=(), prior_closed=(), cutoff_at=None, include_amounts=False):
     """Select the last visible version per immutable source/symbol/id; carry unresolved versions."""
     cutoff = instant(snapshot.cutoff_at if cutoff_at is None else cutoff_at)
     require(cutoff >= snapshot.cutoff_at and risk.exposure.snapshot_hash == snapshot.snapshot_hash,
             "signal snapshot mismatch")
     require(type(include_amounts) is bool, "explicit presentation mode required")
-    previous = _prior((*prior_open_items, *_groups(prior_expired, {})), cutoff)
+    require(all(isinstance(s, Signal) and s.stage in TERMINAL for s in prior_closed),
+            "invalid closed evidence")
+    previous = _prior((*prior_open_items, *_groups((*prior_expired, *prior_closed), {})), cutoff)
+    closed = {k: _safe(v, include_amounts) for k, v in previous.items() if v.stage in TERMINAL}
+    terminal_ids = set(closed)
     current = {k: v for k, v in previous.items() if v.stage not in TERMINAL}
     versions = {(s.signal_id, s.observed_at): s.row_hash for s in previous.values()}
     identities = {k: (s.source, s.symbol) for k, s in previous.items()}
@@ -194,6 +199,14 @@ def match_signals(snapshot, risk, signals=(), *, registered_plans=(), prior_open
             require(identities.setdefault(uid, identity) == identity, "signal identity changed")
             require(versions.setdefault((uid, s.observed_at), s.row_hash) == s.row_hash,
                     "conflicting signal versions")
+            if s.stage in TERMINAL:
+                terminal_ids.add(uid)
+            if uid in closed:
+                require(s.observed_at <= closed[uid].observed_at or s.stage == closed[uid].stage,
+                        "a resolved plan requires a new id")
+                if s.observed_at > closed[uid].observed_at:
+                    closed[uid] = _safe(s, include_amounts)
+                continue
             if uid in previous and previous[uid].observed_at > s.observed_at:
                 continue
             if uid not in current or current[uid].observed_at <= s.observed_at:
@@ -207,10 +220,15 @@ def match_signals(snapshot, risk, signals=(), *, registered_plans=(), prior_open
     filtered = 0
     for uid, signal in sorted(current.items()):
         s = _safe(signal, include_amounts)
+        require(uid not in terminal_ids or s.stage in TERMINAL, "a resolved plan requires a new id")
         if s.symbol not in held | planned and s.source != "registered_plans":
             filtered += 1
             continue
-        if s.expires_at < cutoff:
+        if s.stage in TERMINAL:
+            closed[uid] = s
+            if s.expires_at < cutoff:
+                continue
+        elif s.expires_at < cutoff:
             expired.append(s)
             continue
         active.append(s)
@@ -225,5 +243,5 @@ def match_signals(snapshot, risk, signals=(), *, registered_plans=(), prior_open
     changed = {t[0] for t in transitions}
     return SignalMatch(items, tuple(i for i in items if i.stage not in TERMINAL),
                        tuple(i for i in items if changed.intersection(i.signal_ids)),
-                       tuple(expired), filtered, tuple(sorted(held-planned)),
+                       tuple(expired), tuple(closed[k] for k in sorted(closed)), filtered, tuple(sorted(held-planned)),
                        tuple(sorted(exits & held)), tuple(transitions))

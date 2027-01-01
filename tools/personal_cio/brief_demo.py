@@ -28,6 +28,11 @@ def evidence(ledger, bundle):
             "invalid offline bundle")
     require(isinstance(bundle["market"], list) and isinstance(bundle.get("mappings", []), list),
             "expected embedded observations")
+    for field in ("signals", "registered_plans"):
+        signals = bundle.get(field, [])
+        require(isinstance(signals, list) and all(isinstance(s, dict) and
+                (s.get("source") == "registered_plans") == (field == "registered_plans") for s in signals),
+                "expected separate embedded signals and plans")
     market_rows = bundle["market"]
     opening_rows = bundle.get("opening_market", market_rows)
     require(isinstance(opening_rows, list), "expected embedded opening observations")

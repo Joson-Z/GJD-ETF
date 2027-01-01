@@ -71,6 +71,7 @@ class BriefReport:
     open_items: tuple[Item, ...]
     new_events: tuple[Item, ...]
     expired_signals: tuple[Signal, ...]
+    closed_signals: tuple[Signal, ...]
     filtered_count: int
     unregistered: tuple[str, ...]
     redemption_lots: tuple[RedemptionLot, ...]
@@ -127,6 +128,11 @@ def _unknown(snap, attr, risk, scenario, match, stale):
         yield "、".join(BLOCKS.get(b, "证据不全") for b in sorted(blockers)) + "，核对流水和对账单后重算"
     elif attr.accounting_status == "incomplete" and not attr.reference_only and not attr.unknown_symbols:
         yield "账本核对未完成，补齐两端确权记录"
+    if not attr.reference_only and "statement_mismatch" not in blockers:
+        missing = [label for label, ok in (("期初", attr.opening_verified),
+                                           ("期末", attr.externally_verified)) if not ok]
+        if missing:
+            yield "、".join(missing) + "缺对账凭据，核对独立对账单后重算"
     gaps = {RULES[c.rule] for c in risk.checks if c.status == "unknown"
             and c.reason not in ("missing_denominator", "mapping_missing")}
     if gaps:
@@ -292,9 +298,10 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
         _integrity(previous, BriefReport)
         require(not prior_open_items and previous.cutoff_at <= cutoff and previous.synthetic == synthetic,
                 "invalid previous report")
-        prior_open_items = previous.items
+        prior_open_items = previous.open_items
     match = match_signals(snapshot, risk, signals, registered_plans=registered_plans,
                           prior_expired=previous.expired_signals if previous else (),
+                          prior_closed=previous.closed_signals if previous else (),
                           prior_open_items=prior_open_items, cutoff_at=cutoff, include_amounts=include_amounts)
     states = tuple((c.rule+"/"+c.subject, c.status) for c in risk.checks if c.rule != "holding_days")
     changes = tuple(_changes(states, previous, match))
@@ -319,7 +326,8 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
                        rules=_rules(changes, risk, match, scenario, session, include_amounts, cutoff),
                        unknown_scope=scope, rule_changes=changes, risk_states=states,
                        items=match.items, open_items=match.open_items, new_events=match.new_events,
-                       expired_signals=match.expired_signals, filtered_count=match.filtered_count,
+                       expired_signals=match.expired_signals, closed_signals=match.closed_signals,
+                       filtered_count=match.filtered_count,
                        unregistered=match.unregistered, redemption_lots=tuple(_lots(snapshot, risk, match)))
     return BriefReport(**payload, report_hash=fingerprint(dumps(payload)))
 

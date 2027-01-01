@@ -42,6 +42,7 @@ class Attribution:
     config_hash: str
     accounting_status: str
     externally_verified: bool
+    opening_verified: bool
     reference_only: bool
     opening: Decimal | None
     closing: Decimal | None
@@ -232,6 +233,8 @@ def _attribute(events, previous, current, flows_at_close, earlier_mark):
             blockers.append("unallocated")
     prior_reported = [r["equity"] for r in prior_rows
                       if r["day"] == start and r["kind"] in ("statement", "checkpoint")]
+    opening_verified = bool(consistent and prior_reported and previous.valuation_status == "complete_official"
+                            and all(abs(v - opening) <= Decimal("0.02") for v in prior_reported))
     status = bridge.status if consistent else "incomplete"
     if status == "unexplained_diff" or (
             prior_reported and previous.valuation_status == "complete_official"
@@ -256,6 +259,7 @@ def _attribute(events, previous, current, flows_at_close, earlier_mark):
         start=start, end=end, start_cutoff=previous.cutoff_at, end_cutoff=current.cutoff_at,
         opening_hash=previous.snapshot_hash, closing_hash=current.snapshot_hash, config_hash=config_hash,
         accounting_status=status, externally_verified=status in ("verified", "rounding_diff"),
+        opening_verified=opening_verified,
         reference_only=reference, opening=opening, closing=closing, external_net_flow=flow,
         sealed_difference=bridge.sealed_historical_diff, investment_pnl=pnl, cash_interest=interest,
         confirmed=sum((e.daily_pnl for e in entries if e.layer == "confirmed"), ZERO),
