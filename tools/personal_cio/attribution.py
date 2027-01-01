@@ -63,6 +63,8 @@ class Attribution:
     revision_from_hash: str | None
     period_return: Decimal | None
     blocked_by: tuple[str, ...]
+    pre_close_opening: tuple[str, ...]
+    report_hash: str
 
 
 @dataclass(frozen=True)
@@ -255,7 +257,7 @@ def _attribute(events, previous, current, flows_at_close, earlier_mark):
     gross = sum((abs(e.daily_pnl) for e in ranked), ZERO)
     top = sum((abs(e.daily_pnl) for e in ranked[:3]), ZERO)
     reference = any(x.valuation_status != "complete_official" for x in (previous, current))
-    return Attribution(
+    payload = dict(
         start=start, end=end, start_cutoff=previous.cutoff_at, end_cutoff=current.cutoff_at,
         opening_hash=previous.snapshot_hash, closing_hash=current.snapshot_hash, config_hash=config_hash,
         accounting_status=status, externally_verified=status in ("verified", "rounding_diff"),
@@ -269,7 +271,10 @@ def _attribute(events, previous, current, flows_at_close, earlier_mark):
         coverage=top/gross if gross else None, remaining_pnl=sum((e.daily_pnl for e in ranked[3:]), ZERO),
         unallocated=residual, unknown_symbols=missing, revisions=revisions,
         revision_from_hash=earlier_mark.snapshot_hash if earlier_mark else None,
-        period_return=None if blockers else pnl/opening, blocked_by=tuple(blockers))
+        period_return=None if blockers else pnl/opening, blocked_by=tuple(blockers),
+        pre_close_opening=tuple(sorted({p.symbol for p in previous.positions
+                                        if p.quote_time and p.quote_time[11:16] < "15:00"})))
+    return Attribution(**payload, report_hash=fingerprint(dumps(payload)))
 
 
 def return_curve(ledger, snapshots, *, flows_at_close=False):

@@ -58,6 +58,7 @@ class BriefReport:
     cutoff_at: str
     snapshot_at: str
     snapshot_hash: str
+    evidence_hash: str
     valid_until: str
     synthetic: bool
     include_amounts: bool
@@ -109,9 +110,32 @@ def stale_limit(stamp, hours):
     return (datetime.fromisoformat(instant(stamp)) + timedelta(hours=hours)).isoformat()
 
 
-def _unknown(snap, attr, risk, scenario, match, stale):
+def _fresh_until(snap, hours, intraday_minutes):
+    """A new run cannot renew old evidence. The clock is fixed to UTC+08:00."""
+    require(type(intraday_minutes) is int and 1 <= intraday_minutes <= 24*60,
+            "invalid intraday freshness window")
+    bounds = [snap.cutoff_at, snap.as_of+"T23:59:59.999999+08:00"]
+    short = []
+    for p in snap.positions:
+        if p.status != "OK" or p.valuation_tag == "LAGGED_QDII":
+            continue
+        bounds.append(p.quote_time or p.observed_at)
+        if p.quote_time and p.quote_time[11:16] < "15:00":
+            tick = datetime.fromisoformat(p.quote_time)
+            short.append((tick+timedelta(minutes=intraday_minutes)).isoformat())
+            short.append(snap.as_of+"T14:59:59.999999+08:00")
+    return min([stale_limit(min(bounds), hours), *short])
+
+
+def _unknown(snap, attr, risk, scenario, match, stale, session):
     if stale:
         yield "快照已过期，刷新行情和账本后重算"
+    if attr.pre_close_opening:
+        yield "、".join(attr.pre_close_opening) + " 期初缺收盘报价，核对归因基线"
+    if session != "intraday":
+        early = sorted({p.symbol for p in snap.positions if p.quote_time and p.quote_time[11:16] < "15:00"})
+        if early:
+            yield "、".join(early) + " 期末缺收盘报价，盘中价格不能替代收盘确认"
     for symbols, issue in ((snap.missing_symbols, "缺行情"), (snap.stale_symbols, "估值过期"),
                            (snap.review_required_symbols, "净值待复核")):
         if symbols:
@@ -285,20 +309,22 @@ def _rules(changes, risk, match, scenario, session, full, cutoff):
 
 def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, registered_plans=(),
                 session="post_close", cutoff_at=None, prior_open_items=(), previous=None,
-                include_amounts=False, stale_after_hours=24, synthetic=False):
+                include_amounts=False, stale_after_hours=24, max_intraday_minutes=15, synthetic=False):
     """A later briefing clock may expire evidence, never move the valuation clock backwards."""
     _check(snapshot)
     _integrity(risk, RiskReport)
-    require(isinstance(attribution, Attribution) and attribution.closing_hash == snapshot.snapshot_hash
+    _integrity(attribution, Attribution)
+    require(attribution.closing_hash == snapshot.snapshot_hash
             and attribution.end == snapshot.as_of and attribution.end_cutoff == snapshot.cutoff_at,
             "attribution snapshot mismatch")
     require(isinstance(session, str) and session in SESSIONS, "unknown briefing session")
     cutoff = instant(cutoff_at if cutoff_at is not None else snapshot.cutoff_at)
     require(type(synthetic) is bool, "explicit exercise mode required")
-    deadline = stale_limit(snapshot.cutoff_at, stale_after_hours)
+    deadline = _fresh_until(snapshot, stale_after_hours, max_intraday_minutes)
     stale = cutoff > deadline
     if scenario is not None:
-        require(isinstance(scenario, ScenarioResult) and scenario.snapshot_hash == snapshot.snapshot_hash
+        _integrity(scenario, ScenarioResult)
+        require(scenario.snapshot_hash == snapshot.snapshot_hash
                 and scenario.risk_hash == risk.report_hash, "scenario evidence mismatch")
     if previous is not None:
         _integrity(previous, BriefReport)
@@ -311,7 +337,7 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
                           prior_open_items=prior_open_items, cutoff_at=cutoff, include_amounts=include_amounts)
     states = tuple((c.rule+"/"+c.subject, c.status) for c in risk.checks if c.rule != "holding_days")
     changes = tuple(_changes(states, previous, match))
-    scope = tuple(_unknown(snapshot, attribution, risk, scenario, match, stale))
+    scope = tuple(_unknown(snapshot, attribution, risk, scenario, match, stale, session))
     reference = risk.reference_only or attribution.reference_only
     if risk.breaches or any(i.review for i in match.items):
         status, summary = "RED", "已触及边界，请本人复核"
@@ -322,7 +348,9 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
     else:
         status, summary = "GREEN", "没有需要额外盯盘的变化"
     with localcontext(CALC):
+        evidence = (attribution.report_hash, risk.report_hash, scenario.report_hash if scenario else None)
         payload = dict(status=status, title=STATES[status]+"｜"+summary, session=session,
+                       evidence_hash=fingerprint(dumps(evidence)),
                        as_of=snapshot.as_of, cutoff_at=cutoff, snapshot_at=snapshot.cutoff_at,
                        valid_until=min([deadline] + [i.expires_at for i in match.open_items]),
                        synthetic=synthetic,
@@ -359,7 +387,8 @@ def _markdown(text):
 
 def render_markdown(brief):
     label = "合成演练 · " if brief.synthetic else ""
-    lines = ["# " + brief.title, label + SESSIONS[brief.session] + " · 北京时间 " + _time(brief.cutoff_at)]
+    lines = ["# " + brief.title, label + SESSIONS[brief.session] + " · 北京时间 " + _time(brief.cutoff_at)
+             + " · 有效至 " + _time(brief.valid_until) + "，过期仅供回看"]
     for heading, body in sections(brief):
         lines.append("**" + heading + "**　" + _markdown(body))
     if brief.unknown_scope:

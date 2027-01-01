@@ -165,13 +165,18 @@ def load_observations(source, as_of, cutoff_at):
 
 
 class MarketFeed:
-    """For each NAV/quote day retain the last visible revision of each label."""
+    """Use the latest visible revision, without turning a late tick into a new quote."""
     def __init__(self, source, as_of, cutoff_at, *, max_nav_gap_days=DEFAULT_MAX_NAV_GAP_DAYS):
         require(type(max_nav_gap_days) is int and max_nav_gap_days > 0, "invalid comparison NAV window")
         self.max_nav_gap_days = max_nav_gap_days
         self.records = {}
         for obs in load_observations(source, as_of, cutoff_at):
             by_day = self.records.setdefault((obs.symbol, obs.valuation_tag), {})
+            prior = by_day.get(obs.value_day)
+            # Rows are ordered by observation time within each day and label.
+            # Revisions of the same tick are valid. An older tick cannot supersede it.
+            if prior and obs.quote_time and obs.quote_time < prior.quote_time:
+                continue
             by_day[obs.value_day] = obs
 
     def select(self, symbol, asset_type):

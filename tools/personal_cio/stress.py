@@ -46,6 +46,7 @@ class ScenarioResult:
     cash_shortfall: Decimal | None
     breaches: tuple[str, ...]
     unknown_rules: tuple[str, ...]
+    report_hash: str
 
 
 def _rates(data):
@@ -120,9 +121,15 @@ def stress_test(report, scenario):
         value = exposure.denominator
         complete = value is not None and not (unknown or unused)
         change = sum((x.change for x in impacts if x.change is not None), ZERO)
-        return ScenarioResult(
-            label, exposure.day, exposure.cutoff_at, exposure.snapshot_hash, digest,
-            fingerprint(dumps((label, assumptions))), assumptions, report.reference_only, complete,
-            impacts, unknown, unused, change, -change if complete else None,
-            value+change if complete else None, change/value if complete and value else None,
-            report.usable_cash, report.cash_shortfall, report.breaches, report.unknown)
+        data = dict(
+            name=label, as_of=exposure.day, cutoff_at=exposure.cutoff_at,
+            snapshot_hash=exposure.snapshot_hash, risk_hash=digest,
+            scenario_hash=fingerprint(dumps((label, assumptions))), assumptions=assumptions,
+            reference_only=report.reference_only, complete=complete, impacts=impacts,
+            unknown_symbols=unknown, unmatched_shocks=unused, known_change=change,
+            total_loss=-change if complete else None,
+            stressed_net_assets=value+change if complete else None,
+            scenario_return=change/value if complete and value else None,
+            usable_cash=report.usable_cash, cash_shortfall=report.cash_shortfall,
+            breaches=report.breaches, unknown_rules=report.unknown)
+        return ScenarioResult(**data, report_hash=fingerprint(dumps(data)))
