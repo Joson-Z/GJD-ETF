@@ -6,7 +6,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-INDEXES = (ROOT / "PROJECT_INDEX.md", ROOT / "ai-plan/INDEX.md")
+INDEXES = (ROOT / "PROJECT_INDEX.md", ROOT / "ai-plan/INDEX.md",
+           ROOT / "Doc/README.md", *sorted(p for p in (ROOT / "Doc").glob("*.md") if p.name != "README.md"))
 CHECK_GIT = __name__ == "__main__" and "--check-git" in sys.argv
 
 

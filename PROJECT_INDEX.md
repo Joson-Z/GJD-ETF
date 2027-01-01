@@ -3,6 +3,8 @@
 观潮用于跟踪 ETF 行情、份额、披露与政策，提供手机仪表盘、定时简报和价格预警。
 先按下方「AI 资源地图」定位域与读写边界，再查任务入口与 [文档索引](ai-plan/INDEX.md)。安装和配置见 [README](README.md)。
 
+面向用户的长期路线、进度和阶段总结放在 `Doc/`，统一从[观潮进度总览](Doc/README.md)进入。这里只存脱敏内容，技术任务与验收原件沿用原目录。
+
 ## AI 资源地图（先定域、再读文件，避免扫描冻结区）
 
 | 域 | 核心路径 | 状态 | AI 读写边界 |
@@ -11,11 +13,15 @@
 | **2. 纸面前瞻与发布验收** | `tools/paper_forward*.py`、`tools/check_validation_bundle.py`、`tools/validation_publish_plan.py`、`tools/execution_deviation.py`、`tools/strategy_validation.py` | 活跃开发 | 单体较大，禁止再向 >100KB 文件堆新特性；真实副本优先只读验证 |
 | **3. 仪表盘与日常运维** | `tools/app.html`、`tools/dashboard.py`、`tools/trends.py`、`tools/cloud_collect.py`、`tools/check_*ui.py` | 稳定维护 | 改源模板勿改 `dist/` 生成物；UI 检查需 Playwright |
 | **4. 冻结/归档研究区** | `tools/q007_*.py`、`tools/q006_*.py`、`tools/*equipment*.py`、`tools/national_team_*.py`、`ai-plan/archive/` | **已冻结（默认跳过）** | 未被点名时**禁止加载上下文或新增代码**（仅 `q007_observations.py` 按需沉淀日频观测） |
+| **5. 私人投资助理** | `tools/personal_cio/`、`tests/test_personal_cio*.py` | B1.1 至 B3 本地合成验收 | 离线合成账本，估值与风险分析只读。禁止读取私人档案、联网或外发 |
 
 ## 从任务找入口
 
 | 任务 | 从这里开始 | 改动后重点核对 |
 |---|---|---|
+| 私人投资助理 B1（纯合成、离线） | [接口](tools/personal_cio/__init__.py)、[模型](tools/personal_cio/models.py)、[事件字段](tools/personal_cio/events.py)、[账本](tools/personal_cio/ledger.py)、[批次记账](tools/personal_cio/book.py)、[按日重放](tools/personal_cio/reconcile.py) | [命令行](tools/personal_cio/cli.py)、[合成样例](tools/personal_cio/demo.py)、[专项测试](tests/test_personal_cio_ledger.py)。仅在临时目录或 B1 演练目录操作，不读取私人档案 |
+| 私人投资助理 B2（只读估值） | [离线观测与截止时刻](tools/personal_cio/market_feed.py) → [四层估值、修订与对账](tools/personal_cio/valuation.py) → [午晚演练](tools/personal_cio/valuation_demo.py) | [估值测试](tests/test_personal_cio_valuation.py)、[验收回执](ai-docs/collab/inbox-gemini/20270101-私人投资助理B1微调与B2估值快照验收回执.md)。运行 `python -B -m tools.personal_cio.cli demo-valuation` |
+| 私人投资助理 B3（离线合成） | [损益与回撤](tools/personal_cio/attribution.py)、[代理与行业](tools/personal_cio/exposure.py)、[约束](tools/personal_cio/risk.py)、[压力测试](tools/personal_cio/stress.py)、[合成演练](tools/personal_cio/risk_demo.py) | [归因测试](tests/test_personal_cio_attribution.py)、[风险测试](tests/test_personal_cio_risk.py)、[回执](ai-docs/collab/inbox-gemini/20270101-私人投资助理B3账户归因与压力测试验收回执.md)。运行 `python -B -m tools.personal_cio.cli demo-risk` |
 | 修改定时简报 | [调度与命令](etf_monitor/__main__.py) → [生成与保存](etf_monitor/report.py) → [短版](etf_monitor/outlook.py) | [短版测试](tests/test_outlook.py)、原文与短版的日期 |
 | 修改 QQ 投递 | [投递状态](etf_monitor/push.py)、[QQ 客户端](etf_monitor/qq.py) | [监控测试](tests/test_monitor.py)、同一时点不重复发送 |
 | 场外基金退出复核 | `etf_monitor/fund_review.py`、[检查与停用](README.md#场外基金仓位复核) | `tests/test_fund_review.py`，同日净值、只退不进、4只合并总览 |
@@ -106,7 +112,7 @@
 | 全量单测 | `python -m unittest discover -s tests` |
 | 纸面前瞻与备份 | [版本切换与核验](README.md#纸面前瞻的版本切换与核验)、[五策略验证进度与备份](README.md#五策略验证进度与备份)。`tools.pull_paper_forward --validation-snapshot` 可选独立目录联验。运行 `python -m unittest discover -s tests -p "test_paper*.py"` 和 `python -m unittest discover -s tests -p test_pull_paper_forward.py`。Linux 发布测试需在 Linux 或 WSL 执行 |
 | 仅查 [索引链接](tests/test_project_index.py) | `python -m unittest discover -s tests -p test_project_index.py` |
-| 提交前查 Git 收录 | `python tests/test_project_index.py --check-git`，检查两份索引与本地链接目标，含已暂存文件 |
+| 提交前查 Git 收录 | `python tests/test_project_index.py --check-git`，检查两份索引、Doc 文档与本地链接目标，含已暂存文件 |
 | 本地重建页面 | `python -m tools.trends`，需要本地历史库及配套数据，会写入研究归档和生成目录 |
 | Playwright 手机验收 | `python -m tools.check_dashboard` 读本地产物，`python -m tools.check_alerts_ui` 用本地服务模拟行情与 QQ，均使用 Edge |
 | 查看本地状态 | `python -m etf_monitor delivery-status`、`python -m etf_monitor alert-status`，默认连接本地监控库 |
