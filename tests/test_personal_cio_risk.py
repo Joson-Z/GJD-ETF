@@ -111,7 +111,9 @@ class ExposureAndRiskTests(unittest.TestCase):
         report = evaluate_risk(self.snap, policy=tight, mappings=labels())
         self.assertTrue(report.cooldown_review)
         self.assertTrue({"cash/portfolio","symbol/E","exploration/portfolio","proxy/E",
-                         "sector/industry","holding_days/A"} <= set(report.breaches))
+                         "sector/industry"} <= set(report.breaches))
+        self.assertNotIn("holding_days/A", report.breaches)
+        self.assertEqual(check(report, "holding_days", "A").status, "advisory")
         reached = evaluate_risk(self.snap, policy=dict(tight, validation_days=60), mappings=labels())
         self.assertEqual(check(reached, "exploration").status, "not_applicable")
         self.assertIn("symbol/E", reached.breaches)
@@ -125,6 +127,39 @@ class ExposureAndRiskTests(unittest.TestCase):
         self.assertEqual(check(report,"loss_budget").status, "ok")
         exceeded = evaluate_risk(self.snap, policy=dict(policy, principal=11001), mappings=labels())
         self.assertIn("loss_budget/portfolio", exceeded.breaches)
+
+    def test_short_lots_are_redemption_advisories_only(self):
+        new = snapshot(
+            dict(kind="buy", day=END, event_id="today", account="demo", symbol="E",
+                 asset_type="etf", amount=10, shares=1),
+            dict(kind="subscribe", day=END, event_id="order", account="demo", symbol="A",
+                 asset_type="otc_fund", amount=2),
+            dict(kind="confirm", day=END, event_id="confirmed", ref="order", shares=2, amount=2))
+        r = evaluate_risk(new, policy=dict(POLICY, min_holding_days=7, max_proxy="0.6"), mappings=labels())
+        self.assertFalse(r.breaches or r.cooldown_review)
+        self.assertEqual({c.subject for c in r.checks if c.status == "advisory"},
+                         {"A", "B", "Q", "confirmed"})
+        self.assertEqual(check(r, "holding_days", "confirmed").actual, 0)
+        self.assertFalse(any(c.rule == "holding_days" and c.subject in ("E", "today") for c in r.checks))
+
+    def test_budget_warning_inclusive_then_breach(self):
+        for principal, expected in [(10799, "ok"), (10800, "warning"), (11000, "warning"),
+                                    (11001, "breach")]:
+            r = evaluate_risk(self.snap, mappings=labels(),
+                              policy=dict(POLICY, principal=principal, warn_loss_budget="0.8"))
+            self.assertEqual(check(r, "loss_budget").status, expected)
+            self.assertEqual("loss_budget/portfolio" in r.warnings, expected == "warning")
+        self.assertIsNone(check(self.base, "loss_budget").warning)
+        for bad in (1, "1.01", -1, 0.5, True):
+            with self.assertRaises(ValueError):
+                evaluate_risk(self.snap, policy=dict(POLICY, warn_loss_budget=bad))
+
+    def test_proxy_mapping_provenance_only_when_no_proxy_quote(self):
+        mapping = [dict(m, source="file_labels") for m in labels()]
+        a = build_exposures(self.snap, mapping).assets[0]
+        self.assertEqual((a.proxy_source, a.proxy_observed_at), ("file_labels", stamp(START)))
+        b = build_exposures(snapshot(changing=True), mapping).assets[0]
+        self.assertEqual((b.proxy_source, b.proxy_observed_at), ("synthetic", END+"T14:00:00+08:00"))
 
     def test_policy_bad_types_and_conflicting_configuration(self):
         for change in (dict(warn_sector="0.9"), dict(max_symbol=0.1), dict(principal=False),

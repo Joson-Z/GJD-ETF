@@ -34,6 +34,8 @@ class RiskReport:
     cash_shortfall: Decimal | None
     principal_loss: Decimal | None
     budget_used: Decimal | None
+    loss_budget: Decimal | None
+    realized_buffer: Decimal
     checks: tuple[Check, ...]
     breaches: tuple[str, ...]
     warnings: tuple[str, ...]
@@ -52,7 +54,7 @@ def _policy(data):
     periods = {"min_holding_days", "validation_days", "required_days"}
     amounts = {"principal", "loss_budget", "realized_buffer", "minimum_cash", "reserved_cash"}
     require(isinstance(data, dict) and data.keys() <= ceilings | warnings | amounts | periods |
-            {"version", "exploration_symbols"}, "invalid policy fields")
+            {"version", "exploration_symbols", "warn_loss_budget"}, "invalid policy fields")
     clean = {"version": key(data.get("version"))}
     for field in amounts & data.keys():
         clean[field] = number(data[field], positive=field in ("principal", "loss_budget"))
@@ -62,6 +64,9 @@ def _policy(data):
     for field in warnings & data.keys():
         cap = field.replace("warn_", "max_")
         require(cap in clean and clean[field] < clean[cap], "inconsistent warning threshold")
+    if "warn_loss_budget" in data:
+        clean["warn_loss_budget"] = number(data["warn_loss_budget"])
+        require(clean["warn_loss_budget"] < 1, "invalid loss budget warning")
     for field in periods & data.keys():
         minimum = 1 if field == "required_days" else 0
         require(type(data[field]) is int and data[field] >= minimum,
@@ -102,12 +107,14 @@ def _limits(exposure, policy):
         for symbol in missing:
             if label != "symbol":
                 yield _check(label, symbol, None, cap, gap="mapping_missing")
+    minimum = policy.get("min_holding_days")
     for asset in exposure.assets:
+        if minimum is None or asset.asset_type not in ("otc_fund", "qdii"):
+            continue
         for lot in asset.lots:
             held = (date.fromisoformat(exposure.day)-date.fromisoformat(lot.confirmed_date)).days
-            minimum = policy.get("min_holding_days")
-            yield _check("holding_days", lot.lot_id, Decimal(held),
-                         None if minimum is None else Decimal(minimum), floor=True)
+            yield Check("holding_days", lot.lot_id, Decimal(held), ">=", Decimal(minimum),
+                        "advisory" if held < minimum else "ok", "check_terms_before_redemption")
 
     required, elapsed = policy.get("required_days"), policy.get("validation_days")
     cap = policy.get("max_exploration")
@@ -142,6 +149,7 @@ def evaluate_risk(snapshot, *, policy=None, mappings=()):
                 # Buffer is already part of equity. Include it on both sides of the budget.
                 used = max(ZERO, principal+buffer-total)/(limit+buffer)
         checks.append(_check("loss_budget", "portfolio", used, Decimal(1) if limit else None,
+                             warning=p.get("warn_loss_budget"),
                              gap="principal_or_equity_missing" if used is None else None))
         checks.extend(_limits(exposure, p))
 
@@ -157,6 +165,7 @@ def evaluate_risk(snapshot, *, policy=None, mappings=()):
             reference_only=snapshot.valuation_status != "complete_official",
             available_cash=snapshot.cash.available_cash, reserved_cash=reserve, usable_cash=usable,
             cash_shortfall=gap, principal_loss=principal_loss, budget_used=used,
+            loss_budget=limit, realized_buffer=buffer,
             checks=tuple(checks), breaches=breaches, warnings=warnings, unknown=unknown,
             cooldown_review=bool(breaches), status=status)
         return RiskReport(**data, report_hash=fingerprint(dumps(data)))

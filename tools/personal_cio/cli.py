@@ -1,4 +1,4 @@
-"""Offline JSON stdout. No default portfolio, notifications or auto-discovery."""
+"""Offline stdout. No default portfolio, notifications or auto-discovery."""
 import argparse
 import csv
 import sqlite3
@@ -20,12 +20,50 @@ class SafeParser(argparse.ArgumentParser):
         raise LedgerError("invalid command line")
 
 
+def _brief_args(actions):
+    from .brief import SESSIONS
+    from .brief_demo import CASES
+    for name in ("demo-brief", "brief"):
+        parser = actions.add_parser(name)
+        parser.add_argument("--format", choices=("json", "markdown", "html"), default="markdown")
+        parser.add_argument("--session", choices=tuple(SESSIONS), default="post_close")
+        parser.add_argument("--include-amounts", action="store_true")
+        if name == "demo-brief":
+            parser.add_argument("--case", choices=tuple(CASES), help="scenario named by closing verdict")
+        else:
+            parser.add_argument("--db", type=Path, required=True)
+            parser.add_argument("--input", type=Path, required=True)
+            parser.add_argument("--prior-input", type=Path)
+
+
+def _brief_output(args):
+    from .brief import render_markdown
+    from .brief_demo import CASES, demo, from_bundle
+    from .render_html import render_html
+    args_for_report = dict(session=args.session, include_amounts=args.include_amounts)
+    if args.command == "demo-brief":
+        cases = (args.case,) if args.case else (("mixed",) if args.format == "html" else tuple(CASES))
+        reports = [demo(name, **args_for_report) for name in cases]
+    else:
+        def read(path):
+            return loads(local_path(path).read_text(encoding="utf-8-sig"))
+        with Ledger(args.db, readonly=True) as reader:
+            old = from_bundle(reader, read(args.prior_input), **args_for_report) if args.prior_input else None
+            reports = [from_bundle(reader, read(args.input), previous=old, **args_for_report)]
+    if args.format == "html":
+        return render_html(reports[0])
+    if args.format == "markdown":
+        return "\n\n---\n\n".join(render_markdown(report) for report in reports)
+    return dumps(reports[0] if len(reports) == 1 else reports)
+
+
 def main(argv=None):
     parser = SafeParser(description=__doc__)
     actions = parser.add_subparsers(dest="command", required=True)
     actions.add_parser("demo-synthetic")
     actions.add_parser("demo-valuation")
     actions.add_parser("demo-risk")
+    _brief_args(actions)
     for name in ("import", "checkpoint", "snapshot", "reconcile", "valuation"):
         sub = actions.add_parser(name)
         sub.add_argument("--db", type=Path, required=True)
@@ -51,6 +89,9 @@ def main(argv=None):
     result = 0
     try:
         args = parser.parse_args(argv)
+        if args.command in ("demo-brief", "brief"):
+            print(_brief_output(args))
+            return 0
         if args.command == "demo-synthetic":
             rows = run()
             require(all(r.status == ("unexplained_diff" if i == 11 else "verified")

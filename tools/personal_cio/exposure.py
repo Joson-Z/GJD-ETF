@@ -115,10 +115,13 @@ def _asset(item, lots, info, total):
     if p.asset_type == "qdii" and "fx_weight" not in info:
         issues.append("unknown_fx")
     weight = item.market_value / total if total and item.market_value is not None else None
+    mapped = proxy is not None and proxy == info.get("proxy_symbol")
     return Exposure(
         item.symbol, p.asset_type, item.market_value, weight,
         tuple(LotTrace(x.lot_id, x.confirmed_date, x.shares, x.locked_shares) for x in lots),
-        proxy, p.proxy_source, p.proxy_observed_at, info.get("sectors", ()), info.get("source"),
+        proxy, p.proxy_source or (info["source"] if mapped else None),
+        p.proxy_observed_at or (info["observed_at"] if mapped else None),
+        info.get("sectors", ()), info.get("source"),
         info.get("effective_day"), info.get("observed_at"), info.get("fx_currency"),
         info.get("fx_weight"), tuple(issues))
 
