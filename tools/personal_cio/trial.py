@@ -14,7 +14,7 @@ from .market_feed import MarketFeed, instant, load_observations
 from .models import dumps, iso, loads, require
 from .risk import evaluate_risk
 from .stress import stress_test
-from .valuation import build_valuation, nav_evidence_issue
+from .valuation import JournalReceipt, build_valuation, nav_evidence_issue
 
 # Approved sorted identifiers in the separate public collector. Changes require an explicit review.
 UNIVERSE = "b949d5182da3d819553448c6ca7082394f9eee363dd299d7402013075a9d39ac"
@@ -136,8 +136,12 @@ def check_close(packet, previous_day, day, cutoff_at, *, origin="public"):
 
 def _rules(raw):
     require(isinstance(raw, dict) and set(raw) == {
-        "exercise", "policy", "mappings", "scenario", "plans"
-    } and raw.get("exercise") == "synthetic-v1", "expected simulation settings")
+        "exercise", "policy", "mappings", "scenario", "plans", "journal_receipts"
+    } and raw.get("exercise") == "synthetic-v2", "expected simulation settings")
+    receipts = raw["journal_receipts"]
+    require(type(receipts) is list and len(receipts) == len(DAYS) and all(
+        type(item) is dict and set(item) == {"cutoff_at", "event_count", "prefix_hash"}
+        for item in receipts), "missing journal capture")
     plans = raw["plans"]
     # Forbid paths in the signal slots, including paths nested inside a purported list.
     require(isinstance(plans, list) and all(isinstance(p, dict) and
@@ -155,7 +159,7 @@ def replay_exercise(folder):
     previous_mark = previous_report = None
     results = []
     with Ledger(inputs["ledger"], readonly=True) as reader:
-        for packet, day in zip(packets, DAYS):
+        for packet, day, ref in zip(packets, DAYS, rules["journal_receipts"]):
             cutoff = day+"T21:00:00+08:00"
             rows = packet_rows(packet, day, cutoff, origin="synthetic")
             # Reference NAVs are useful only for the exact previous trading session.
@@ -166,7 +170,7 @@ def replay_exercise(folder):
                 for obs in load_observations(rows, day, cutoff):
                     if obs.value_day == baseline and obs.symbol in previous:
                         require(obs.price == previous[obs.symbol], "previous NAV revised, review before bridging")
-            mark = build_valuation(reader, day, cutoff, rows)
+            mark = build_valuation(reader, day, cutoff, rows, journal_receipt=JournalReceipt(**ref))
             if previous_mark is not None:
                 attr = attribute(reader, previous_mark, mark)
                 risk = evaluate_risk(mark, policy=rules["policy"], mappings=rules["mappings"])
@@ -177,6 +181,7 @@ def replay_exercise(folder):
                 results.append((report, balanced))
                 previous_report = report
             previous_mark = mark
+        require(len(reader.history()) == previous_mark.journal_receipt.event_count, "unreviewed journal tail")
     return tuple(results)
 
 

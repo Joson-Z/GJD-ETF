@@ -8,7 +8,7 @@ from .book import Book
 from .ledger import Ledger, fingerprint
 from .models import CALC, ZERO, dumps, require
 from .reconcile import reconcile
-from .valuation import ValuationRevision, diff_valuations, journal_view, verified_prices
+from .valuation import ValuationRevision, diff_valuations, journal_view, verified_prices, visible_journal
 
 
 @dataclass(frozen=True)
@@ -206,8 +206,11 @@ def _attribute(events, previous, current, flows_at_close, earlier_mark):
     if earlier_mark is not None:
         require(_policy(current) == _policy(earlier_mark), "revision policy mismatch")
         revisions = diff_valuations(earlier_mark, current)
+    events = visible_journal(events, current)
+    if earlier_mark is not None:
+        visible_journal(events, earlier_mark)
     horizon = current.corrected_through
-    prior_rows, prior_hash = journal_view(events, start, previous.corrected_through)
+    prior_rows, prior_hash = journal_view(visible_journal(events, previous), start, previous.corrected_through)
     rows, current_hash = journal_view(events, end, horizon)
     require(prior_hash == previous.ledger_hash and current_hash == current.ledger_hash,
             "journal version mismatch")

@@ -17,6 +17,7 @@ from tools.personal_cio.ledger import Ledger
 from tools.personal_cio.models import dumps, loads, require
 from tools.personal_cio.render_html import render_html
 from tools.personal_cio.trial import DAYS, ROLES, exercise_folder, replay_exercise, temp_base
+from tools.personal_cio.valuation import capture_journal
 
 FILES = tuple(ROLES.values())
 EXPECTED = ("GREEN", "YELLOW", "YELLOW", "RED", "GREY")
@@ -43,10 +44,14 @@ def seed_exercise(folder, packets):
              asset_type="otc_fund", day=first, shares=100, amount=100),
     ]
     closes = ("10000", "10001", "10001.50", "9996", "10001", "10000")
-    transactions.extend(dict(kind="statement", day=day, event_id=f"reconcile-{i}", equity=closes[i])
-                        for i, day in enumerate(DAYS))
-    with Ledger(folder/ROLES["ledger"]) as writer:
-        writer.append(transactions)
+    receipts = []
+    for i, day in enumerate(DAYS):
+        with Ledger(folder/ROLES["ledger"]) as writer:
+            if i == 0:
+                writer.append(transactions)
+            writer.append([dict(kind="statement", day=day, event_id=f"reconcile-{i}", equity=closes[i])])
+        with Ledger(folder/ROLES["ledger"], readonly=True) as reader:
+            receipts.append(capture_journal(reader, day+"T21:00:00+08:00"))
     policy = dict(version="synthetic-v1", principal=10000, loss_budget=1000, minimum_cash=3500,
                   max_symbol="0.3", max_proxy="0.5", max_sector="0.6", max_exploration="0.1",
                   min_holding_days=7, validation_days=10, required_days=60, exploration_symbols=[])
@@ -56,7 +61,7 @@ def seed_exercise(folder, packets):
                   signal_day=day, stage=stage, observed_at=day+"T18:00:00+08:00",
                   expires_at=DAYS[4]+"T23:00:00+08:00", summary="合成计划", condition="模拟边界")
              for day, stage in ((DAYS[2], "near"), (DAYS[4], "triggered"))]
-    rules = dict(exercise="synthetic-v1", policy=policy, mappings=mappings, plans=plans,
+    rules = dict(exercise="synthetic-v2", journal_receipts=receipts, policy=policy, mappings=mappings, plans=plans,
                  scenario=dict(name="demo_shock", proxy={etf: "-0.08"}))
     (folder/ROLES["rules"]).write_text(dumps(rules), encoding="utf-8")
     (folder/ROLES["closes"]).write_text(dumps(packets), encoding="utf-8")

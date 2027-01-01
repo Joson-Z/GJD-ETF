@@ -13,6 +13,40 @@ from .reconcile import project, reconcile, replay
 VERIFIED = ("LIVE_QUOTE", "OFFICIAL_NAV")
 
 
+@dataclass(frozen=True)
+class JournalReceipt:
+    """Commit to a journal prefix at capture. The caller supplies the trusted clock."""
+    cutoff_at: str
+    event_count: int
+    prefix_hash: str
+
+
+def _receipt(events, cutoff):
+    require(not events or events[-1]["recorded_on"] <= cutoff[:10], "future journal event at capture")
+    return JournalReceipt(cutoff, len(events), fingerprint(dumps(("B1-prefix-v1", cutoff, events))))
+
+
+def capture_journal(ledger, cutoff_at):
+    """Capture the entire visible append-only journal, never a caller-selected row count."""
+    require(isinstance(ledger, Ledger) and ledger.readonly, "read-only B1 ledger required")
+    return _receipt(ledger.history(), instant(cutoff_at))
+
+
+def _visible(events, receipt, cutoff):
+    if receipt is None:
+        return events
+    require(type(receipt) is JournalReceipt and receipt.cutoff_at == cutoff
+            and type(receipt.event_count) is int and 0 <= receipt.event_count <= len(events),
+            "invalid journal receipt boundary")
+    prefix = events[:receipt.event_count]
+    require(receipt == _receipt(prefix, cutoff), "journal receipt mismatch")
+    return prefix
+
+
+def visible_journal(events, snapshot):
+    return _visible(events, getattr(snapshot, "journal_receipt", None), snapshot.cutoff_at)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Position(Lot):
     valuation_tag: str | None
@@ -85,6 +119,12 @@ class ValuationSnapshot:
     valuation_status: str
     price_currency: str = "CNY"
     snapshot_hash: str = ""
+
+
+@dataclass(frozen=True, kw_only=True)
+class CapturedValuation(ValuationSnapshot):
+    """Bound snapshots include the receipt. Legacy day-only hashes stay byte-for-byte stable."""
+    journal_receipt: JournalReceipt
 
 
 def digest(snapshot):
@@ -175,8 +215,8 @@ def _symbol(group):
 
 def build_valuation(ledger, as_of, cutoff_at, observations, *, corrected_through=None,
                     max_qdii_lag_days=5, return_tolerance="0.0005",
-                    max_nav_gap_days=DEFAULT_MAX_NAV_GAP_DAYS):
-    """B1 visibility is day-based. Freeze the journal for intraday market comparisons."""
+                    max_nav_gap_days=DEFAULT_MAX_NAV_GAP_DAYS, journal_receipt=None):
+    """Without an explicit receipt callers must supply a frozen, day-based B1 journal."""
     require(isinstance(ledger, Ledger) and ledger.readonly, "read-only B1 ledger required")
     cutoff = instant(cutoff_at)
     horizon = iso(corrected_through) if corrected_through is not None else iso(as_of)
@@ -184,7 +224,7 @@ def build_valuation(ledger, as_of, cutoff_at, observations, *, corrected_through
     require(type(max_qdii_lag_days) is int and max_qdii_lag_days >= 0, "invalid QDII window")
     tolerance = number(return_tolerance)
     feed = MarketFeed(observations, as_of, cutoff, max_nav_gap_days=max_nav_gap_days)
-    events = ledger.history()
+    events = _visible(ledger.history(), journal_receipt, cutoff)
     journal = replay(events, as_of, {}, corrected_through)
     rows, ledger_hash = journal_view(events, as_of, corrected_through)
     actions = [row for row in rows if row["kind"] in ("dividend", "split")]
@@ -214,7 +254,7 @@ def build_valuation(ledger, as_of, cutoff_at, observations, *, corrected_through
                   else "incomplete_stale" if stale else "complete_with_estimates"
                   if estimated or lagged else "complete_official")
         # A pending order is already represented by frozen cash, never by invented units.
-        result = ValuationSnapshot(
+        data = dict(
             as_of=as_of, cutoff_at=cutoff, corrected_through=corrected_through, ledger_hash=ledger_hash,
             max_qdii_lag_days=max_qdii_lag_days, max_nav_gap_days=max_nav_gap_days,
             return_tolerance=tolerance, positions=tuple(positions),
@@ -226,6 +266,8 @@ def build_valuation(ledger, as_of, cutoff_at, observations, *, corrected_through
             pending_redemptions=journal.pending_redemptions, unsettled=journal.unsettled,
             missing_symbols=missing, stale_symbols=stale, review_required_symbols=review,
             valuation_complete=complete, valuation_status=status)
+        result = (ValuationSnapshot(**data) if journal_receipt is None else
+                  CapturedValuation(**data, journal_receipt=journal_receipt))
         return replace(result, snapshot_hash=digest(result))
 
 
@@ -289,7 +331,8 @@ def reconcile_valuations(ledger, previous, current, *, reported_close=None, tole
     """Check both journal versions and reconcile from a single immutable read."""
     require(isinstance(ledger, Ledger) and ledger.readonly, "read-only B1 ledger required")
     opening, closing = verified_prices(previous), verified_prices(current)
-    events = ledger.history()
+    events = visible_journal(ledger.history(), current)
+    visible_journal(events, previous)
     horizon = current.corrected_through
     for snap in (previous, current):
         require(journal_view(events, snap.as_of, horizon)[1] == snap.ledger_hash,
