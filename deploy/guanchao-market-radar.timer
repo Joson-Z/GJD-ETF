@@ -1,0 +1,13 @@
+[Unit]
+Description=Guanchao radar after close and share retries
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 23:42:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 23:50:00 Asia/Shanghai
+OnCalendar=Tue..Sat *-*-* 07:10:00 Asia/Shanghai
+AccuracySec=10s
+Persistent=false
+Unit=guanchao-market-radar.service
+
+[Install]
+WantedBy=timers.target

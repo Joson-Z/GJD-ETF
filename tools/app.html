@@ -1,6 +1,16 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0d3938"><title>观潮 · A 股政策与资金</title>
 <style>
+#radar-slot{overflow-wrap:anywhere}
+#radar-slot .row{font-size:13px;grid-template-columns:1.1fr repeat(3,1fr);padding:8px 0}
+#radar-slot .ma{grid-template-columns:.8fr 1.3fr 1.3fr}
+#radar-slot small{font-size:12px}
+#radar-slot h3{font-size:15px;margin:14px 0 6px}
+#radar-slot .segments{background:#eef4f1;border-radius:12px;margin:8px 0}
+#radar-slot .segments button:not(.on){background:transparent}
+#radar-slot .asset{grid-template-columns:22px 1.45fr 1fr .85fr 1fr}
+#radar-slot .absent{color:#687676;background:#f4f6f5}
+#radar-slot .warn{background:#fff0d6;color:#784300;padding:8px;border-radius:8px;font-size:13px}
 *{box-sizing:border-box}body{margin:0;background:#f2f5f2;color:#133b39;font:15px/1.6 system-ui,"Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
 #shell{height:100vh;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
 header,nav{background:white}header{padding-top:env(safe-area-inset-top);border-bottom:1px solid #e1e8e4}
@@ -282,10 +292,58 @@ function home(){
  const hero='<div class="hero"><div class="line" style="border:0;padding:0"><span class="eyebrow">资金观察</span><small>'+D+'</small></div><h1>'+lead+'</h1><div class="pulse"><div><small>当日估算净申购</small><strong>'+num(net)+'</strong><small>亿元 · 7 只固定样本</small></div><div><small>近 20 日 · 橙入绿出</small>'+chart(days20,true)+'</div></div><a href="#2" class="line"><span>'+note+'</span><span>›</span></a></div>';
  const funds=card('指数与资金 · '+D,table()+'<small>金额由份额变化与净值估算。无法确认申购者。</small><a class="link" href="#2">查看申购持续性</a><a class="link" href="#3">离场后观察 · 选择 ETF</a>');
  const alertsCard=card('价格预警','<small>沪深场内 ETF 与 A 股个股 · 云端自动盯盘 · QQ 机器人「追追」单聊提醒</small><a class="link" href="#0/alerts"><div><b>管理我的价格预警</b><small>设置目标价、查看生效状态与触发记录</small></div></a>');
- const pfCard='<div id="pf-slot"></div>';
+ const pfCard='<div id="pf-slot"></div><div id="radar-slot"></div>';
+ queueMicrotask(loadRadar);
  const svSlot=typeof isSvPreviewEnabled==='function'&&isSvPreviewEnabled()?'<div id="sv-slot"></div>':'';
  const healthCard='<div id="health-slot"></div>';
  return (B.daily>D?brief()+hero:hero+brief())+grid(alertsCard+pfCard+svSlot+healthCard+nextSession()+pressure()+funds,support()+card('政策与公开材料 · '+(policy[0]?.day||'待更新'),policy.slice(0,2).map(news).join('')+'<a class="link" href="#1">全部政策与工具</a>')+card('研究进展',link('matched','集中申购有何不同？','R003 · 仅历史探索，未启用前瞻信号')+links(['research'])));
+}
+async function loadRadar(){
+ const box=$('#radar-slot');
+ if(!box)return;
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);
+ try{
+  if(location.protocol==='file:')throw Error();
+  const res=await fetch('./market-radar.json',{cache:'no-store',signal:ctl.signal});
+  if(!res.ok)throw Error();
+  const d=await res.json(),r=d.risk_preference,b=d.breadth,periods=['5d','20d','60d'];
+  if(d.schema_version!=='1.0'||!['ok','degraded'].includes(d.status)||d.items.length!==14||d.styles.length!==6||!d.trade_day)throw Error();
+  const row=(cells,cls='')=>'<div class="row '+cls+'">'+cells.map(v=>'<span>'+v+'</span>').join('')+'</div>';
+  const pct=x=>color(x,'%'),mark=x=>x==null?'—':x?'上':'下';
+  const header=row(['周期','5 日','20 日','60 日']);
+  const risk=r.available?header+[['权益等权','equity'],['黄金','gold'],['十年国债','bond'],['领先','leader_label']].map(([label,key])=>
+   row([label,...periods.map(h=>{const x=r.horizons[h][key];return key==='leader_label'?esc(x||'—'):pct(x)})])).join(''):
+   '<p class="warn">风险偏好暂停 · '+esc(r.reason||'数据不足')+'</p>';
+  const ma=[20,60],breadth=row(['站上均线','MA20','MA60'],'ma')+
+   [['全池',b.all],['权益',b.equity]].map(([name,x])=>row([name,...ma.map(n=>{
+    const p=x['above_ma'+n+'_pct'];return esc(x['above_ma'+n+'_count']+'/'+x['ma'+n+'_total'])+(p==null?'':' · '+p.toFixed(1)+'%')
+   })],'ma')).join('')+[b.gold,b.bond].map(x=>row([esc(x.name),...ma.map(n=>mark(x['above_ma'+n]))],'ma')).join('');
+  const styles=d.styles.map(x=>row([esc(x.label)+'<small>'+esc(x.valid_count+'/'+x.total_count)+'</small>',
+   ...periods.map(h=>pct(x['ret_'+h])+'<small>'+num(x['excess_'+h],'%')+'</small>')])).join('');
+  box.innerHTML=card('全市场雷达 <span class="pill">'+esc(d.ready_count+'/'+d.total_count)+'</span>',
+   '<small>行情日 '+esc(d.trade_day)+' · 份额日 '+esc(d.units_trade_day||'待补')+'</small>'+
+   (d.stale?'<p class="warn">行情陈旧 · '+esc(d.stale_reason||'等待更新')+'</p>':'')+
+   (d.status==='degraded'?'<p class="warn">降级展示 · 有效 '+esc(d.ready_count+'/'+d.total_count)+'</p>':'')+
+   '<h3>股金债风险偏好</h3><small>权益等权 · '+esc(r.equity_valid_count+'/'+r.equity_total_count)+' 只</small>'+risk+
+   '<h3>趋势广度</h3>'+breadth+
+   '<details><summary>风格强弱与板块排名</summary><small>上行为收益，下行为相对沪深300超额</small>'+header+styles+
+   '<h3>板块强弱 · 当日申赎</h3><div class="segments">'+periods.map((h,i)=>'<button type="button">'+[5,20,60][i]+' 日</button>').join('')+
+   '</div><small>均线标记依次为 MA20 / MA60</small><div class="ranking"></div><small>'+esc(d.disclaimer)+'</small></details>');
+  const buttons=box.querySelectorAll('button');
+  function rank(i){
+   const h=periods[i],key='rank_'+h;
+   buttons.forEach((v,j)=>{v.classList.toggle('on',i===j);v.setAttribute('aria-pressed',String(i===j))});
+   box.querySelector('.ranking').innerHTML=row(['序','标的','涨跌幅','均线','申赎/亿'],'asset')+
+    [...d.items].sort((a,b)=>(a[key]??99)-(b[key]??99)).map(x=>{
+     const miss=x.status!=='ok',flow=x.flow_estimate_yuan;
+     return row([esc(x[key]??'—'),esc(x.name)+'<small>'+esc(x.code)+'</small>',miss?'缺失':pct(x['ret_'+h]),
+      mark(x.above_ma20)+'/'+mark(x.above_ma60),flow==null?'待补':color(flow/1e8)],'asset entry'+(miss?' absent':''))
+    }).join('');
+  }
+  rank(0);
+  buttons.forEach((v,i)=>v.onclick=()=>rank(i));
+ }catch{box.innerHTML=card('全市场雷达暂不可用','<small>请稍后联网刷新</small>')}
+ finally{clearTimeout(timer)}
 }
 function renderTab(){
  const v=B.series[selected];

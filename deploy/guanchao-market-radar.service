@@ -1,0 +1,20 @@
+[Unit]
+Description=Guanchao independent market radar
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/guanchao-market-radar
+ExecStart=/bin/bash /opt/guanchao-market-radar/run_market_radar.sh auto
+MemoryMax=192M
+CPUQuota=50%
+TimeoutStartSec=120
+Restart=no
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/guanchao-market-radar /var/www/guanchao /run/guanchao-market-radar
+RuntimeDirectory=guanchao-market-radar
+NoNewPrivileges=yes
