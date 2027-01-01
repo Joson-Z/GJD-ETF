@@ -54,6 +54,10 @@ section span{font-size:12px;color:var(--muted);letter-spacing:.04em;margin-right
 .options .correct:disabled{color:#105c45;border-color:#51977b;background:#ecfaf3}
 .options .picked:disabled{color:#8d3f22;border-color:#d99a78;background:#fff3eb}
 .feedback{font-size:15px;margin-top:12px}.next{margin-top:12px;background:#155648;color:#fff}
+.timing{display:block;margin-top:8px;font-variant-numeric:tabular-nums}
+#recap{margin-top:12px;background:#e2eee9;border-radius:15px;padding:14px}
+#recap p{font-size:14px;color:#325d52}#recap b{font-size:16px;color:#143c32}
+#recap small{display:block;margin-top:7px}
 .next:hover:not(:disabled){background:#193f36}.meter{margin:16px 0 5px;color:#215348;font-size:14px}
 footer{margin-top:12px}#restart{background:none;border:0;color:#1e6250;padding:3px 1px;text-decoration:underline}
 [hidden]{display:none!important}@media(max-width:480px){
@@ -62,7 +66,7 @@ footer{margin-top:12px}#restart{background:none;border:0;color:#1e6250;padding:3
  nav button{font-size:14px}section,.lead,aside,details{padding:12px 14px}.lead p{font-size:14px}
  .options button{flex:1 1 auto;text-align:left}small,footer,.sub,.line{font-size:12px}
 }
-@media print{nav,.review,footer,.meter{display:none}article[hidden]{display:block!important;break-before:page}}
+@media print{nav,.review,footer,.meter,#recap{display:none}article[hidden]{display:block!important;break-before:page}}
 """
 
 SCRIPT = """
@@ -71,16 +75,45 @@ const pages = [...document.querySelectorAll('article')];
 const reviews = [...document.querySelectorAll('.review')];
 const scores = new Map();
 const meter = document.querySelector('#meter');
+const recap = document.querySelector('#recap');
+const starts = new Map();
+let active = null;
+function interrupt() {
+  if (active !== null && starts.has(active) && !scores.has(active)) starts.set(active, null);
+}
+function start() {
+  if (active !== null && !starts.has(active) && !document.hidden)
+    starts.set(active, {wall:Date.now(), tick:performance.now()});
+}
+function elapsed(i) {
+  const origin = starts.get(i);
+  if (!origin || active !== i || document.hidden) return null;
+  const wall = Date.now()-origin.wall, tick = performance.now()-origin.tick;
+  return wall < 0 || tick < 0 ? null : Math.max(wall, tick);
+}
+document.addEventListener('visibilitychange', () => document.hidden ? interrupt() : start());
+window.addEventListener('pagehide', interrupt);
+window.addEventListener('pageshow', start);
 function update() {
-  const total = [...scores.values()].filter(Boolean).length;
+  const all = [...scores.values()], total = all.filter(x => x.right).length;
   meter.textContent = '已自测 ' + scores.size + ' / 5 日' + (scores.size ? '　首次答对 ' + total + ' 题' : '');
-  if (scores.size === 5) meter.textContent += '　五日试读结束，真实试用仍为 0 / 5。';
+  recap.hidden = scores.size !== 5;
+  if (!recap.hidden) {
+    meter.textContent += '　五日试读结束，真实试用仍为 0 / 5。';
+    const timed = all.filter(x => x.ms !== null);
+    const quick = timed.filter(x => x.right && x.ms <= 30000);
+    recap.querySelector('b').textContent = timed.length ? '30 秒内答对 ' + quick.length + ' / ' +
+      timed.length + ' 题' : '没有完整计时';
+    recap.querySelector('span').textContent = '计时中断 ' + (all.length-timed.length) + ' 题';
+  }
 }
 function show(i, focus=false) {
+  if (i !== active) { interrupt(); active = i; }
   tabs.forEach((t, j) => {
     t.setAttribute('aria-pressed', String(j === i));
     pages[j].hidden = reviews[j].hidden = j !== i;
   });
+  start();
   if (focus) { tabs[i].focus({preventScroll:true}); tabs[i].scrollIntoView({block:'nearest'}); }
 }
 tabs.forEach((t,i) => {
@@ -94,11 +127,14 @@ tabs.forEach((t,i) => {
   choices.forEach((b, j) => b.onclick = () => {
     if (scores.has(i)) return;
     const expected = Number(box.dataset.answer);
-    scores.set(i, j===expected);
+    const ms = elapsed(i);
+    scores.set(i, {right:j===expected, ms});
     choices.forEach(c => c.disabled=true);
     if (j!==expected) b.classList.add('picked');
     choices[expected].classList.add('correct');
     answer.querySelector('b').textContent = j===expected ? '读对了。' : '再看一下。';
+    answer.querySelector('.timing').textContent = ms === null ? '中途离开，计时作废。首答仍保留。' :
+      '首答用时 ' + (Math.ceil(ms/100)/10).toFixed(1) + ' 秒 · ' + (ms<=30000?'30 秒以内':'超过 30 秒');
     answer.hidden = false;
     if (next) next.hidden = false;
     update();
@@ -106,11 +142,13 @@ tabs.forEach((t,i) => {
   if (next) next.onclick = () => show(i+1,true);
 });
 document.querySelector('#restart').onclick = () => {
-  scores.clear();
+  scores.clear(); starts.clear(); active = null;
   reviews.forEach(box => {
     box.querySelectorAll('button').forEach(b=>{b.disabled=false;b.classList.remove('correct','picked')});
     box.querySelectorAll('.feedback,.next').forEach(p=>p.hidden=true);
+    box.querySelectorAll('.feedback b,.timing').forEach(p=>p.textContent='');
   });
+  recap.querySelectorAll('b,span').forEach(p=>p.textContent='');
   show(0,true);update();
 };
 show(0);update();
@@ -139,9 +177,9 @@ def _question(i):
     nxt = '<button class="next" hidden>看下一天 →</button>' if i < 4 else ""
     hidden = " hidden" if i else ""
     return f"""<section class="review" data-answer="{correct}"{hidden}>
-    <div class="line"><span>读后自测 · {i+1}/5</span><span>只在本页显示结果</span></div>
+    <div class="line"><span>读后自测 · {i+1}/5</span><span>首答计时 · 仅本页</span></div>
     <h3>{question}</h3><div class="options">{choices}</div>
-    <div role="status"><p class="feedback" hidden><b></b>{explanation}</p></div>{nxt}</section>"""
+    <div role="status"><p class="feedback" hidden><b></b>{explanation}<small class="timing"></small></p></div>{nxt}</section>"""
 
 
 def render_preview(rows):
@@ -161,8 +199,10 @@ def render_preview(rows):
     <header><b><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="10" fill="#16584a"/>
     <path d="M5 13 Q11 7 16 13 T27 13 M5 20 Q11 14 16 20 T27 20" stroke="#ddf6df" stroke-width="2.3" fill="none"/></svg>观潮</b>
     <small class="tag">纯合成 · 全程离线</small></header>
-    <h1>五日简报试读</h1><p class="sub">每天读 30 秒，判断有什么变化、是否需要复核。此处的日期、账本和信号均为演练。</p>
+    <h1>五日简报试读</h1><p class="sub">每页一道题，试试 30 秒能否读懂。页面首次显示时开始计时，中途切换会中断计时。日期、账本和信号均为演练。</p>
     <nav aria-label="切换试读日">{''.join(nav)}</nav><noscript>请启用本地脚本以切换日期和自测。</noscript>
     {''.join(body)}<p id="meter" class="meter" aria-live="polite"></p>
+    <div id="recap" role="status" hidden><h3>这次读得怎么样？</h3><p><b></b>　<span></span></p>
+    <small>只统计完整计时的单题。真实试用还要核对盈亏主因、计划变化和下一次复核条件。</small></div>
     <footer>回答只留在页面内，刷新即清空。<button id="restart">重新试读</button></footer>
     </main><script>{SCRIPT}</script></body></html>"""

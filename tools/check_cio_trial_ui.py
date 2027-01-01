@@ -10,6 +10,50 @@ from tools.personal_cio.models import require
 from tools.personal_cio.trial_preview import QUESTIONS
 
 
+def _time_cases(page, html, evidence):
+    """Control both browser clocks. Timings here are simulated and discarded."""
+    page.goto("about:blank")
+    page.clock.install(time="2027-01-04T12:00:00Z")
+    page.clock.pause_at("2027-01-04T12:01:00Z")
+    page.set_content(html)
+    tabs = page.locator("nav button")
+    recap = page.locator("#recap")
+
+    def answer(i):
+        box = page.locator(".review:visible")
+        box.locator(".options button").nth(QUESTIONS[i][2]).click()
+        return box.locator(".timing").inner_text()
+
+    # An interrupted answer is neither correct nor wrong for the speed metric.
+    tabs.nth(1).click()
+    tabs.first.click()
+    require("中途离开" in answer(0), "interrupted timer counted")
+    tabs.nth(1).click()
+    require("中途离开" in answer(1), "timer reset after interruption")
+    tabs.nth(2).click()
+    page.clock.fast_forward(30000)
+    require("30 秒以内" in answer(2), "threshold not inclusive")
+    tabs.nth(3).click()
+    page.clock.fast_forward(30001)
+    require("超过 30 秒" in answer(3), "late answer counted")
+    tabs.nth(4).click()
+    page.clock.fast_forward(17200)
+    require("17.2 秒" in answer(4), "presentation rounding changed")
+    require(recap.is_visible() and "答对 2 / 3 题" in recap.inner_text()
+            and "计时中断 2 题" in recap.inner_text(), "invalid timing denominator")
+    require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "timing summary overflow")
+    if evidence:
+        page.screenshot(path=str(evidence/"timing-example.png"), full_page=True)
+    page.locator("#restart").click()
+    require(recap.is_hidden() and not any(page.locator(".timing").all_text_contents()), "old time after reset")
+    for i in range(5):
+        tabs.nth(i).click()
+        page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        require("中途离开" in answer(i), "hidden page marked fast")
+    require("没有完整计时" in recap.inner_text() and "答对 0" not in recap.inner_text(),
+            "missing speed incorrectly rendered as zero")
+
+
 def check_preview(html, *, evidence=None):
     from playwright.sync_api import sync_playwright
 
@@ -63,11 +107,12 @@ def check_preview(html, *, evidence=None):
                 require("已自测 0 / 5" in page.locator("#meter").inner_text()
                         and not page.locator(".options button:disabled").count()
                         and not page.locator(".feedback:visible").count(), "exercise reset failed")
+                _time_cases(page, html, evidence if width == 390 else None)
                 page.close()
         finally:
             browser.close()
     require(not failures and not calls, "network attempt or browser exception")
-    return dict(cases=count, requests=len(calls), page_errors=len(failures), overflow=0)
+    return dict(cases=count, timed_cases=2*count, requests=len(calls), page_errors=len(failures), overflow=0)
 
 
 def run():
@@ -80,7 +125,7 @@ def run():
         folder = project/"data"/"_scratch"/"personal-cio-b1"/"trial-20270102"
         require(folder.resolve() == folder, "scratch directory must not be redirected")
         folder.mkdir(parents=True, exist_ok=True)
-        for name in ["preview.html", *(f"day-{i}.png" for i in range(1, 6))]:
+        for name in ["preview.html", "timing-example.png", *(f"day-{i}.png" for i in range(1, 6))]:
             target = folder/name
             require(not target.is_symlink() and (not target.exists() or
                     target.is_file() and target.stat().st_nlink == 1), "redirected evidence")

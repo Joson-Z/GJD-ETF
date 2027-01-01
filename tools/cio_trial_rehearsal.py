@@ -126,7 +126,8 @@ def _evidence(rows):
             for brief, balanced in rows]
 
 
-def rehearse(*, preview=False):
+def rehearse(*, preview=False, review_demo=False):
+    require(not (preview and review_demo), "choose one rehearsal output")
     packets = _synthetic_closes()
     with TemporaryDirectory(prefix="cio-rehearsal-", dir=temp_base()) as tmp:
         root = Path(tmp).resolve()
@@ -147,6 +148,9 @@ def rehearse(*, preview=False):
         if preview:
             from tools.personal_cio.trial_preview import render_preview
             return render_preview(second)
+        if review_demo:
+            from tools.personal_cio.trial_review import demonstrate
+            return demonstrate(second)
         return dict(mode="synthetic", real_days=0, authorized=False, external_archive="gpg_verified",
                     restored_files=len(FILES), identical_replays=len(second),
                     sessions=[dict(day=b.as_of, status=b.status, balanced=ok,
@@ -156,11 +160,11 @@ def rehearse(*, preview=False):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if args not in ([], ["--preview-html"]):
-        print("Synthetic rehearsal only accepts --preview-html.", file=sys.stderr)
+    if args not in ([], ["--preview-html"], ["--review-demo"]):
+        print("Synthetic rehearsal accepts only --preview-html or --review-demo.", file=sys.stderr)
         return 2
     try:
-        print(rehearse(preview=True) if args else dumps(rehearse()))
+        print(rehearse(preview=True) if args == ["--preview-html"] else dumps(rehearse(review_demo=bool(args))))
         return 0
     except (OSError, ValueError, BadZipFile, sqlite3.Error, subprocess.SubprocessError) as exc:
         print("Synthetic rehearsal stopped: "+type(exc).__name__, file=sys.stderr)
