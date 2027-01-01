@@ -241,7 +241,8 @@ def match_signals(snapshot, risk, signals=(), *, registered_plans=(), prior_open
             exits.add(s.symbol)
     items = _groups(active, proxies)
     changed = {t[0] for t in transitions}
+    registered = planned | {s.symbol for s in expired if s.source == "registered_plans"}
     return SignalMatch(items, tuple(i for i in items if i.stage not in TERMINAL),
                        tuple(i for i in items if changed.intersection(i.signal_ids)),
-                       tuple(expired), tuple(closed[k] for k in sorted(closed)), filtered, tuple(sorted(held-planned)),
+                       tuple(expired), tuple(closed[k] for k in sorted(closed)), filtered, tuple(sorted(held-registered)),
                        tuple(sorted(exits & held)), tuple(transitions))

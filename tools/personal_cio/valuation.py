@@ -98,7 +98,8 @@ def journal_view(events, as_of, corrected_through):
     return rows, fingerprint(dumps((rows, ids)))
 
 
-def _review(obs, previous, tolerance, actions, accounts):
+def nav_evidence_issue(obs, previous, tolerance=Decimal("0.0005")):
+    """Review the disclosed return before any private corporate-action reconciliation."""
     if obs.valuation_tag != "OFFICIAL_NAV":
         return None
     reason = "corporate_action" if obs.corporate_action_flag else None
@@ -107,10 +108,16 @@ def _review(obs, previous, tolerance, actions, accounts):
         if previous is None:
             # A distribution can explain a jump but cannot supply a missing baseline.
             return "missing_comparison_nav"
-        if abs(obs.price - previous.price * (1 + rate)) > previous.price * tolerance:
-            reason = "reported_return_mismatch"
-    if not reason:
-        return None
+        with localcontext(CALC):
+            if abs(obs.price - previous.price * (1 + rate)) > previous.price * tolerance:
+                reason = "reported_return_mismatch"
+    return reason
+
+
+def _review(obs, previous, tolerance, actions, accounts):
+    reason = nav_evidence_issue(obs, previous, tolerance)
+    if not reason or reason == "missing_comparison_nav":
+        return reason
     relevant = [e for e in actions if e["day"] == obs.value_day and e.get("symbol") == obs.symbol]
     if any(e["kind"] == "split" for e in relevant):
         return None

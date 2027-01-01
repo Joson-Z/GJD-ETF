@@ -171,6 +171,12 @@ def _changes(states, previous, match):
         for old, new in sorted(moves):
             title = "、".join(item.symbols) + " " + SOURCES[item.members[0].source]
             yield title + (" 条件更新" if old == new else f" {STAGES[old]}→{STAGES[new]}")
+    if previous:
+        active = {s.signal_id: s for item in previous.open_items for s in item.members}
+        for signal in match.expired_signals:
+            if signal.signal_id in active:
+                yield (signal.symbol + " " + SOURCES[signal.source] + " " +
+                       STAGES[active[signal.signal_id].stage] + "→已过期")
 
 
 def _describe(item):
