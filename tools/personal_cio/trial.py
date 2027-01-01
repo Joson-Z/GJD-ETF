@@ -66,7 +66,7 @@ def allowed_input(directory, role):
     return path
 
 
-def packet_rows(packet, day, cutoff_at, *, origin="public"):
+def packet_rows(packet, day, cutoff_at, *, origin="public", late_probe=False):
     """Check the transport and B2 data contract before exposing any observation."""
     require(isinstance(packet, dict) and set(packet) == {
         "schema", "origin", "as_of", "captured_at", "market", "missing", "errors", "sha256"
@@ -74,10 +74,15 @@ def packet_rows(packet, day, cutoff_at, *, origin="public"):
     body = dict(packet)
     digest = body.pop("sha256")
     require(digest == fingerprint(dumps(body)), "market packet changed")
-    require(origin in ("public", "synthetic") and body["schema"] == "public-close-v1"
+    require(type(late_probe) is bool and (not late_probe or origin == "public"),
+            "delayed observation only for a public probe")
+    schema = "public-late-close-v1" if late_probe else "public-close-v1"
+    require(origin in ("public", "synthetic") and body["schema"] == schema
             and body["origin"] == origin and body["as_of"] == iso(day), "wrong market series")
     end = instant(body["captured_at"])
-    require(end[:10] == day and end <= instant(cutoff_at), "late or misdated market packet")
+    require((end[:10] > day if late_probe else end[:10] == day)
+            and day+"T15:00:00+08:00" <= end <= instant(cutoff_at),
+            "late or misdated market packet")
     rows, gaps, errors = body["market"], body["missing"], body["errors"]
     require(type(rows) is list and type(gaps) is list and type(errors) is list and
             all(isinstance(s, str) and re.fullmatch("[0-9]{6}", s) for s in gaps)
@@ -95,7 +100,7 @@ def packet_rows(packet, day, cutoff_at, *, origin="public"):
     current, seen, stamps = set(), set(), {}
     for mark in marks:
         k = (mark.symbol, mark.value_day)
-        require(k not in seen and mark.observed_at[:10] == day, "inconsistent capture date")
+        require(k not in seen and mark.observed_at[:10] == end[:10], "inconsistent capture date")
         seen.add(k)
         if mark.symbol not in NAV_CODES:
             require(mark.valuation_tag == "LIVE_QUOTE" and mark.source == prefix+"tencent"
@@ -108,6 +113,7 @@ def packet_rows(packet, day, cutoff_at, *, origin="public"):
             key = mark.symbol
         require(stamps.setdefault(key, mark.observed_at) == mark.observed_at, "split receipt batch")
         if mark.value_day == day:
+            require(mark.observed_at >= day+"T15:00:00+08:00", "close known before end of session")
             current.add(mark.symbol)
     require(not current.intersection(gaps) and {m.symbol for m in marks} <= current.union(gaps)
             and all(sum(m.symbol == s for m in marks) <= 2 for s in NAV_CODES)
@@ -116,10 +122,10 @@ def packet_rows(packet, day, cutoff_at, *, origin="public"):
     return rows
 
 
-def check_close(packet, previous_day, day, cutoff_at, *, origin="public"):
+def check_close(packet, previous_day, day, cutoff_at, *, origin="public", late_probe=False):
     """Public evidence only. The expected previous trading day comes from the caller's calendar."""
     require(iso(previous_day) < iso(day), "expect a preceding close")
-    rows = packet_rows(packet, day, cutoff_at, origin=origin)
+    rows = packet_rows(packet, day, cutoff_at, origin=origin, late_probe=late_probe)
     feed = MarketFeed(rows, day, cutoff_at)
     gaps = set(packet["missing"])
     reviews = 0
@@ -129,7 +135,7 @@ def check_close(packet, previous_day, day, cutoff_at, *, origin="public"):
         if (previous is None or previous.value_day != previous_day
                 or nav_evidence_issue(nav, previous)):
             reviews += 1
-    return dict(as_of=day, origin=origin, quotes=14-len(gaps-NAV_CODES),
+    return dict(as_of=day, origin=origin, delayed_observation=late_probe, quotes=14-len(gaps-NAV_CODES),
                 navs=len(NAV_CODES-gaps), nav_review=reviews, missing=len(gaps),
                 source_errors=len(packet["errors"]), complete=not (reviews or gaps or packet["errors"]))
 

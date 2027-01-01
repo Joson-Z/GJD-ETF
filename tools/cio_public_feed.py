@@ -22,10 +22,22 @@ NAV_URL = "https://api.fund.eastmoney.com/f10/lsjz"
 SYMBOLS = {("sz" if s.startswith("1") else "sh")+s: s for s in ETFS}
 QUOTE_URL = "https://qt.gtimg.cn/q=" + ",".join(SYMBOLS)
 SCHEMA = "public-close-v1"
+DELAYED = "public-late-close-v1"
 
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _unique(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("ambiguous response fields")
+    return data
+
+
+def _invalid_number(_value):
+    raise ValueError("invalid response number")
 
 
 def _price(value):
@@ -99,15 +111,20 @@ def _now():
     return datetime.now(CN).isoformat(timespec="microseconds")
 
 
-def _collect(source, *, synthetic, clock):
+def _collect(source, *, synthetic, clock, close_day=None):
     started = clock()
-    day = started[:10]
+    today = started[:10]
+    day = today if close_day is None else close_day
+    if close_day is not None and (synthetic or not isinstance(day, str)
+            or date.fromisoformat(day).isoformat() != day or day > today
+            or (day == today and started[11:16] < "15:00")):
+        raise ValueError("invalid close request")
     last = started
 
     def received():
         nonlocal last
         stamp = clock()
-        if stamp[:10] != day or stamp < last:
+        if stamp[:10] != today or stamp < last:
             raise RuntimeError("inconsistent collection clock")
         last = stamp
         return stamp
@@ -134,7 +151,7 @@ def _collect(source, *, synthetic, clock):
         for row in data:
             row["source"] = "fixture_" + row["source"]
     present = {r["symbol"] for r in data if r["value_day"] == day}
-    packet = dict(schema=SCHEMA, origin="synthetic" if synthetic else "public", as_of=day,
+    packet = dict(schema=SCHEMA if day == today else DELAYED, origin="synthetic" if synthetic else "public", as_of=day,
                   captured_at=completed, market=data, missing=sorted(set(ETFS+FUNDS)-present), errors=errors)
     return dict(packet, sha256=hashlib.sha256(encode(packet).encode()).hexdigest())
 
@@ -159,7 +176,8 @@ class PublicSource:
             raise ValueError("outside public universe")
         raw = self._get(NAV_URL, headers={"Referer": "https://fundf10.eastmoney.com/"},
                         params={"fundCode": code, "pageIndex": 1, "pageSize": 3})
-        obj = json.loads(raw.decode("utf-8-sig"), parse_float=Decimal)
+        obj = json.loads(raw.decode("utf-8-sig"), parse_float=Decimal,
+                         object_pairs_hook=_unique, parse_constant=_invalid_number)
         if (not isinstance(obj, dict) or type(obj.get("ErrCode")) is not int or obj["ErrCode"] != 0
                 or not isinstance(obj.get("Data"), dict)):
             raise OSError("NAV source unavailable")
@@ -202,13 +220,17 @@ def main(argv=None):
     if args == ["--demo"]:
         print(encode(demo_packets()))
         return 0
-    if args != ["--live-public"]:
+    target = None
+    if len(args) == 2 and args[0] == "--probe-close" and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", args[1]):
+        # The calendar controller supplies a local filter. No date or symbol is added to the requests.
+        target = args[1]
+    elif args != ["--live-public"]:
         print("Choose --demo or --live-public. No paths or symbols accepted.", file=sys.stderr)
         return 2
     try:
         import requests
         with requests.Session() as session:
-            packet = _collect(PublicSource(session), synthetic=False, clock=_now)
+            packet = _collect(PublicSource(session), synthetic=False, clock=_now, close_day=target)
         print(encode(packet))
         return int(bool(packet["missing"] or packet["errors"]))
     except (ValueError, OSError, DecimalException, RuntimeError, ImportError):
