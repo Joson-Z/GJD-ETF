@@ -1,7 +1,8 @@
 """Single-file reading rehearsal. Only the five verified synthetic reports can be rendered."""
 from .brief import CHECKLIST, STATES, sections
 from .models import require
-from .render_html import _escape
+from .render_html import _escape, sources_html
+from .signal_receipts import complete as sources_complete
 from .trial import DAYS
 
 # The questions refer to this particular synthetic journal, never to a live portfolio.
@@ -164,6 +165,7 @@ def _article(brief, i):
     if brief.redemption_lots:
         lots = "".join("<p>"+_escape(lot.text)+"</p>" for lot in brief.redemption_lots)
         blocks.append("<details><summary>赎回前逐批核对</summary><p>"+CHECKLIST+"</p>"+lots+"</details>")
+    blocks.append(sources_html(brief))
     title, subtitle = brief.title.split("｜", 1)
     hidden = " hidden" if i else ""
     return f"""<article id="d{i}" class="{brief.status}"{hidden}><div class="lead">
@@ -187,7 +189,7 @@ def render_preview(rows):
     require(len(rows) == len(QUESTIONS), "expected five sessions")
     nav, body = [], []
     for i, (brief, ok) in enumerate(rows):
-        require(ok is True and brief.synthetic and not brief.include_amounts
+        require(ok is True and brief.synthetic and not brief.include_amounts and sources_complete(brief.source_checks)
                 and brief.as_of == DAYS[i+1] and brief.status in STATES, "verified synthetic sessions only")
         label = brief.as_of[5:].replace("-", "/")
         nav.append(f'<button aria-controls="d{i}" aria-pressed="{str(i==0).lower()}">第{i+1}日<span>{label}</span></button>')

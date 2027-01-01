@@ -11,6 +11,7 @@ from .ledger import fingerprint
 from .market_feed import instant
 from .models import CALC, dumps, require
 from .risk import RiskReport
+from .signal_receipts import ISSUES, SourceCheck, verify_sources
 from .signals import Item, Signal, match_signals
 from .stress import ScenarioResult
 from .valuation import _check
@@ -76,6 +77,7 @@ class BriefReport:
     filtered_count: int
     unregistered: tuple[str, ...]
     redemption_lots: tuple[RedemptionLot, ...]
+    source_checks: tuple[SourceCheck, ...]
     report_hash: str
 
 
@@ -282,8 +284,9 @@ def _impact(attr, risk, session, full):
     return "。".join(parts) + "。"
 
 
-def _rules(changes, risk, match, scenario, session, full, cutoff):
-    parts = list(changes) or ["规则无变化"]
+def _rules(changes, risk, match, scenario, session, full, cutoff, checks):
+    gaps = any(c.state != "ok" for c in checks)
+    parts = list(changes) or ["已核范围无变化" if gaps else "规则无变化"]
     if match.unregistered:
         parts.append("、".join(match.unregistered) + " 计划未登记")
     gap = risk.cash_shortfall
@@ -303,14 +306,17 @@ def _rules(changes, risk, match, scenario, session, full, cutoff):
             "post_close": "下一交易日盘前"}[session]
     if next_times:
         when = "现在" if min(next_times) <= cutoff else _time(min(next_times)) + " 前"
+    if gaps:
+        when = "先补核缺失来源" + ("，原计划" + when if next_times else "")
     parts.append("下次核对 · " + when)
     return "。".join(parts) + "。"
 
 
 def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, registered_plans=(),
                 session="post_close", cutoff_at=None, prior_open_items=(), previous=None,
-                include_amounts=False, stale_after_hours=24, max_intraday_minutes=15, synthetic=False):
-    """A later briefing clock may expire evidence, never move the valuation clock backwards."""
+                include_amounts=False, stale_after_hours=24, max_intraday_minutes=15, synthetic=False,
+                signal_receipts=None):
+    """None selects the legacy rules-only API. CLI brief and trial always require external receipts."""
     _check(snapshot)
     _integrity(risk, RiskReport)
     _integrity(attribution, Attribution)
@@ -331,6 +337,14 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
         require(not prior_open_items and previous.cutoff_at <= cutoff and previous.synthetic == synthetic,
                 "invalid previous report")
         prior_open_items = previous.open_items
+    checks = ()
+    prior_checks = previous.source_checks if previous else ()
+    if signal_receipts is not None or prior_checks:
+        checks, signals = verify_sources(
+            signals, signal_receipts if signal_receipts is not None else (),
+            as_of=snapshot.as_of, cutoff_at=cutoff, session=session, synthetic=synthetic,
+            previous=prior_checks, max_intraday_minutes=max_intraday_minutes)
+        deadline = min([deadline]+[c.valid_until for c in checks if c.state == "ok"])
     match = match_signals(snapshot, risk, signals, registered_plans=registered_plans,
                           prior_expired=previous.expired_signals if previous else (),
                           prior_closed=previous.closed_signals if previous else (),
@@ -338,6 +352,8 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
     states = tuple((c.rule+"/"+c.subject, c.status) for c in risk.checks if c.rule != "holding_days")
     changes = tuple(_changes(states, previous, match))
     scope = tuple(_unknown(snapshot, attribution, risk, scenario, match, stale, session))
+    scope += tuple(SOURCES[c.source]+ISSUES[c.state]+"，补核来源后重算"
+                   for c in checks if c.state != "ok")
     reference = risk.reference_only or attribution.reference_only
     if risk.breaches or any(i.review for i in match.items):
         status, summary = "RED", "已触及边界，请本人复核"
@@ -348,7 +364,7 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
     else:
         status, summary = "GREEN", "没有需要额外盯盘的变化"
     with localcontext(CALC):
-        evidence = (attribution.report_hash, risk.report_hash, scenario.report_hash if scenario else None)
+        evidence = (attribution.report_hash, risk.report_hash, scenario.report_hash if scenario else None, checks)
         payload = dict(status=status, title=STATES[status]+"｜"+summary, session=session,
                        evidence_hash=fingerprint(dumps(evidence)),
                        as_of=snapshot.as_of, cutoff_at=cutoff, snapshot_at=snapshot.cutoff_at,
@@ -357,7 +373,8 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
                        snapshot_hash=snapshot.snapshot_hash, include_amounts=include_amounts,
                        action=_action(status, risk, match, session, snapshot.cutoff_at, include_amounts, reference),
                        impact=_impact(attribution, risk, session, include_amounts),
-                       rules=_rules(changes, risk, match, scenario, session, include_amounts, cutoff),
+                       rules=_rules(changes, risk, match, scenario, session, include_amounts, cutoff, checks),
+                       source_checks=checks,
                        unknown_scope=scope, rule_changes=changes, risk_states=states,
                        items=match.items, open_items=match.open_items, new_events=match.new_events,
                        expired_signals=match.expired_signals, closed_signals=match.closed_signals,
@@ -380,6 +397,17 @@ def carried_reviews(brief):
                 yield _describe(item)
 
 
+def source_lines(brief):
+    for row in brief.source_checks:
+        label = SOURCES[row.source]
+        if row.state != "ok":
+            yield label + " · " + ISSUES[row.state]
+            continue
+        count = f"{row.row_count} 条" if row.row_count else "已核无事件"
+        yield (f"{label} · {count} · {_time(row.updated_at)} 更新，"
+               f"{_time(row.observed_at)} 收到，{_time(row.valid_until)} 失效")
+
+
 def _markdown(text):
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return re.sub(r"([\\\[\]*_~|])", r"\\\1", text)
@@ -399,6 +427,8 @@ def render_markdown(brief):
     if brief.redemption_lots:
         lines.append("**赎回前核对**　" + CHECKLIST + "\n\n" +
                      "\n".join("- " + lot.text for lot in brief.redemption_lots))
+    if brief.source_checks:
+        lines.append("**外部来源核对 · 匹配前**\n\n" + "\n".join("- "+s for s in source_lines(brief)))
     return "\n\n".join(lines)
 
 

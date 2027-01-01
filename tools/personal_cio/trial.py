@@ -142,8 +142,11 @@ def check_close(packet, previous_day, day, cutoff_at, *, origin="public", late_p
 
 def _rules(raw):
     require(isinstance(raw, dict) and set(raw) == {
-        "exercise", "policy", "mappings", "scenario", "plans", "journal_receipts"
-    } and raw.get("exercise") == "synthetic-v2", "expected simulation settings")
+        "exercise", "policy", "mappings", "scenario", "plans", "journal_receipts", "signal_receipts"
+    } and raw.get("exercise") == "synthetic-v3", "expected simulation settings")
+    feeds = raw["signal_receipts"]
+    require(type(feeds) is dict and set(feeds) <= set(DAYS[1:]) and
+            all(type(items) is list for items in feeds.values()), "invalid synthetic source days")
     receipts = raw["journal_receipts"]
     require(type(receipts) is list and len(receipts) == len(DAYS) and all(
         type(item) is dict and set(item) == {"cutoff_at", "event_count", "prefix_hash"}
@@ -182,6 +185,7 @@ def replay_exercise(folder):
                 risk = evaluate_risk(mark, policy=rules["policy"], mappings=rules["mappings"])
                 scenario = stress_test(risk, rules["scenario"])
                 report = build_brief(mark, attr, risk, scenario=scenario, registered_plans=rules["plans"],
+                                     signal_receipts=rules["signal_receipts"].get(day, []),
                                      previous=previous_report, synthetic=True)
                 balanced = attr.opening_verified and attr.externally_verified and not attr.blocked_by
                 results.append((report, balanced))

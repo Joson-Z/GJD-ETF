@@ -1,7 +1,7 @@
 """A self-contained local document. Its only script marks an expired view, never edits the report."""
 from __future__ import annotations
 
-from .brief import CHECKLIST, SESSIONS, _time, carried_reviews, sections, stale_limit
+from .brief import CHECKLIST, SESSIONS, _time, carried_reviews, sections, source_lines, stale_limit
 from .market_feed import instant
 from .models import require
 
@@ -9,6 +9,15 @@ from .models import require
 def _escape(text):
     return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .replace('"', "&quot;").replace("'", "&#39;"))
+
+
+def sources_html(brief):
+    if not brief.source_checks:
+        return ""
+    count = sum(r.state == "ok" for r in brief.source_checks)
+    lines = "".join(f"<p>{_escape(s)}</p>" for s in source_lines(brief))
+    return (f'<details class="sources"><summary>外部来源核对 · {count}/{len(brief.source_checks)}</summary>'
+            f'<p>条数按匹配前的来源明细统计，时间为北京时间。</p>{lines}</details>')
 
 
 STYLE = """
@@ -91,6 +100,7 @@ def render_html(brief, *, rendered_at=None, stale_after_hours=24):
     if brief.redemption_lots:
         entries = "".join(f"<li>{_escape(lot.text)}</li>" for lot in brief.redemption_lots)
         content.append(f'<section class="lots"><h2>赎回前核对</h2><p>{CHECKLIST}</p><ul>{entries}</ul></section>')
+    content.append(sources_html(brief))
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">

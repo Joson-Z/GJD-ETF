@@ -23,7 +23,7 @@ def _endpoint(point):
 def evidence(ledger, bundle):
     required = {"opening", "closing", "market"}
     extra = {"earlier_at", "policy", "mappings", "scenario", "signals", "registered_plans",
-             "flows_at_close", "cutoff_at", "opening_market"}
+             "flows_at_close", "cutoff_at", "opening_market", "signal_receipts"}
     require(isinstance(bundle, dict) and required <= bundle.keys() <= required | extra,
             "invalid offline bundle")
     require(isinstance(bundle["market"], list) and isinstance(bundle.get("mappings", []), list),
@@ -47,11 +47,17 @@ def evidence(ledger, bundle):
     return current, attr, risk
 
 
-def from_bundle(ledger, bundle, *, session="post_close", include_amounts=False, previous=None, synthetic=False):
+def from_bundle(ledger, bundle, *, session="post_close", include_amounts=False, previous=None, synthetic=False,
+                require_sources=False):
     current, attr, risk = evidence(ledger, bundle)
+    scoped = require_sources or "signal_receipts" in bundle or (previous and previous.source_checks)
+    if scoped:
+        require("registered_plans" in bundle and type(bundle.get("signal_receipts", [])) is list,
+                "expected an explicit local plan list and source receipts")
     scenario = stress_test(risk, bundle["scenario"]) if "scenario" in bundle else None
     return build_brief(current, attr, risk, bundle.get("signals", []), scenario=scenario,
                        session=session, include_amounts=include_amounts, previous=previous, synthetic=synthetic,
+                       signal_receipts=bundle.get("signal_receipts", []) if scoped else None,
                        cutoff_at=bundle.get("cutoff_at"), registered_plans=bundle.get("registered_plans", []))
 
 

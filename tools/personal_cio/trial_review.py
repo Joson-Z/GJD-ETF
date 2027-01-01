@@ -9,6 +9,7 @@ from .brief import BriefReport, _integrity
 from .ledger import fingerprint
 from .market_feed import instant
 from .models import dumps, iso, require
+from .signal_receipts import complete as sources_complete
 from .trial import DAYS
 
 
@@ -87,9 +88,10 @@ def assess(replays, responses=(), *, cutoff_at):
     cutoff = instant(cutoff_at)
     sessions = _sessions(replays, cutoff)
     stops, unique, latest = set(), set(), {}
+    gaps = {day for day, (report, _) in sessions.items() if not sources_complete(report.source_checks)}
     for report, balanced in sessions.values():
         if report.status == "GREEN" and (
-                report.unknown_scope or not balanced or report.valid_until < report.cutoff_at):
+                report.unknown_scope or not balanced or report.valid_until < report.cutoff_at or report.as_of in gaps):
             stops.add("false_green")
     for row in responses:
         require(type(row) is Review and iso(row.day) in sessions, "unknown exercise day")
@@ -121,11 +123,11 @@ def assess(replays, responses=(), *, cutoff_at):
     timed = [r for r in eligible if r.read_seconds is not None and
              all(getattr(r, key) is not None for key in QUESTIONS)]
     quick = sum(r.read_seconds <= 30 and all(getattr(r, k) for k in QUESTIONS) for r in timed)
-    finished = sum(complete(r) and sessions[r.day][1] for r in eligible)
+    finished = sum(complete(r) and sessions[r.day][1] and r.day not in gaps for r in eligible)
     target = len(DAYS)-1
     state = "pause" if stops else "manual_review" if finished == target else "waiting"
     return dict(mode="synthetic", real_days=0, authorized=False, state=state, target=target,
-                reports=len(sessions), balanced=sum(ok for _, ok in sessions.values()),
+                reports=len(sessions), balanced=sum(ok for _, ok in sessions.values()), source_gap_days=len(gaps),
                 answered=len(latest), complete=finished, pending=target-finished,
                 expired_reads=len(latest)-len(eligible), edits=len(unique)-len(latest),
                 readable_30s=dict(known=len(timed), total=quick if timed else None),

@@ -45,6 +45,7 @@ def _brief_output(args):
         cases = (args.case,) if args.case else (("mixed",) if args.format == "html" else tuple(CASES))
         reports = [demo(name, **args_for_report) for name in cases]
     else:
+        args_for_report["require_sources"] = True
         def read(path):
             return loads(local_path(path).read_text(encoding="utf-8-sig"))
         with Ledger(args.db, readonly=True) as reader:

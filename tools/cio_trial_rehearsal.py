@@ -16,6 +16,7 @@ from tools.personal_cio.brief import render_markdown
 from tools.personal_cio.ledger import Ledger
 from tools.personal_cio.models import dumps, loads, require
 from tools.personal_cio.render_html import render_html
+from tools.personal_cio.signal_receipts import synthetic_silence
 from tools.personal_cio.trial import DAYS, ROLES, exercise_folder, replay_exercise, temp_base
 from tools.personal_cio.valuation import capture_journal
 
@@ -61,7 +62,9 @@ def seed_exercise(folder, packets):
                   signal_day=day, stage=stage, observed_at=day+"T18:00:00+08:00",
                   expires_at=DAYS[4]+"T23:00:00+08:00", summary="合成计划", condition="模拟边界")
              for day, stage in ((DAYS[2], "near"), (DAYS[4], "triggered"))]
-    rules = dict(exercise="synthetic-v2", journal_receipts=receipts, policy=policy, mappings=mappings, plans=plans,
+    sources = {d: synthetic_silence(d, d+"T20:50:00+08:00", d+"T23:00:00+08:00") for d in DAYS[1:]}
+    rules = dict(exercise="synthetic-v3", journal_receipts=receipts, policy=policy, mappings=mappings, plans=plans,
+                 signal_receipts=sources,
                  scenario=dict(name="demo_shock", proxy={etf: "-0.08"}))
     (folder/ROLES["rules"]).write_text(dumps(rules), encoding="utf-8")
     (folder/ROLES["closes"]).write_text(dumps(packets), encoding="utf-8")

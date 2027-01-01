@@ -78,9 +78,18 @@ def check_preview(html, *, evidence=None):
                     require(tabs.nth(i).get_attribute("aria-pressed") == "true", "missing pressed state")
                     box = page.locator(".review:visible")
                     require(box.count() == 1 and box.locator(".feedback").is_hidden(), "unsafe initial state")
-                    if article.locator("details").count():
-                        article.locator("summary").click()
-                        require(article.locator("details p").last.is_visible(), "batch detail inaccessible")
+                    source = article.locator("details.sources")
+                    require(source.count() == 1 and "4/4" in source.locator("summary").inner_text(),
+                            "source coverage missing")
+                    source.locator("summary").click()
+                    require(source.locator("p").last.is_visible() and source.inner_text().count("已核无事件") == 4,
+                            "missing scope evidence")
+                    require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "source overflow")
+                    source.locator("summary").click()
+                    lots = article.locator("details:not(.sources)")
+                    if lots.count():
+                        lots.locator("summary").click()
+                        require(lots.locator("p").last.is_visible(), "batch detail inaccessible")
                     require(article.locator("aside").count() == int(i == 4), "unconfirmed evidence missing")
                     if evidence and width == 390:
                         page.screenshot(path=str(evidence/f"day-{i+1}.png"), full_page=True)
