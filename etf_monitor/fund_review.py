@@ -27,6 +27,7 @@ FUNDS = {
     "016708": "华夏有色金属联接C",
 }
 NON_TRIGGER_LABELS = {"观察不动", "人工核对", "数据未到"}
+SEP = "──────────"
 
 
 @dataclass(frozen=True)
@@ -231,11 +232,12 @@ def _format_valid_nav(row):
 
 
 def _format_row_line(code, name, rows, signal, day):
+    header = f"· {name} {code}"
     if signal.label == "人工核对":
-        return f"- {name} {code}：人工核对（{signal.reason}）"
+        return f"{header}\n  人工核对（{signal.reason}）"
     if signal.label == "数据未到" or not rows or str(rows[0].get("FSRQ", "")) != str(day):
-        return f"- {name} {code}：数据未到（须人工核对）"
-    return f"- {name} {code}：{_format_valid_nav(rows[0])}｜{signal.label}"
+        return f"{header}\n  数据未到（须人工核对）"
+    return f"{header}\n  净值 {_format_valid_nav(rows[0])}｜{signal.label}"
 
 
 def format_snapshot(data, day, current=None):
@@ -245,7 +247,7 @@ def format_snapshot(data, day, current=None):
         _format_row_line(code, name, data.get(code), signals[code], day)
         for code, name in FUNDS.items()
     ]
-    return "\n".join(rows_out)
+    return "\n\n".join(rows_out)
 
 
 def review(data, day):
@@ -264,7 +266,12 @@ def review(data, day):
         prev_sig = _previous_signal_for(rows, day)
         nav = _format_valid_nav(rows[0])
         if prev_sig is not None and signal.label != prev_sig.label:
-            triggered.append(f"【提示】{name} {code}｜{signal.label}\n单位净值 {nav}。{signal.reason}")
+            triggered.append(
+                f"▸ {name} {code}\n"
+                f"  【提示】{signal.label}\n"
+                f"  净值：{nav}\n"
+                f"  说明：{signal.reason}"
+            )
         elif signal.label == "反弹减仓窗口" and prev_sig is not None and prev_sig.label == "反弹减仓窗口":
             streak, truncated = _rebound_streak(rows, day)
             new_high = _is_strict_10d_high(rows)
@@ -275,23 +282,33 @@ def review(data, day):
                     extra = f"{streak_note}且创近10日净值新高。{signal.reason}"
                 else:
                     extra = f"已连续第{streak}个交易日处于反弹减仓窗口，若尚未完成分批退出可核对次日计划。{signal.reason}"
-                triggered.append(f"【续窗提示】{name} {code}｜{signal.label}\n单位净值 {nav}。{extra}")
+                triggered.append(
+                    f"▸ {name} {code}\n"
+                    f"  【续窗提示】{signal.label}\n"
+                    f"  净值：{nav}\n"
+                    f"  说明：{extra}"
+                )
             else:
                 others.append(_format_row_line(code, name, rows, signal, day))
         else:
             others.append(_format_row_line(code, name, rows, signal, day))
     if not triggered:
         return None
-    parts = [f"{day} 晚间公布净值｜次日退出计划参考", *triggered]
+    parts = [
+        f"{day} 晚间净值\n次日退出计划参考",
+        f"{SEP}\n【重点提示】\n" + "\n\n".join(triggered),
+    ]
     if others:
-        parts.append("其余标的次日状态：\n" + "\n".join(others))
+        parts.append(f"{SEP}\n【其余标的】\n" + "\n\n".join(others))
     if has_missing:
         parts.append("注：部分标的当日净值未到，受同日单发限制后续补出不再补发，请人工核对。")
     parts.append(
-        "只退不进原则：严禁场外补仓，减仓前先确认持有满7天免赎回费。\n"
-        "仅供下一交易日15:00前制定退出计划，当日成交净值未知。"
+        f"{SEP}\n只退不进原则：\n"
+        "· 严禁场外补仓\n"
+        "· 赎回前逐批核对份额类别、确认日及适用费率\n"
+        "· 仅供次日15:00前参考，当日净值未知"
     )
-    return "\n".join(parts)
+    return "\n\n".join(parts)
 
 
 def deliver(db, day, message, sender):

@@ -69,7 +69,10 @@ class FundReviewTests(unittest.TestCase):
         self.assertIn("反弹减仓窗口", text_ma)
         self.assertIn("【提示】", text_ma)
         self.assertNotIn("加仓复核", text_ma)
-        self.assertIn("其余标的次日状态", text_ma)
+        self.assertIn("【其余标的】", text_ma)
+        self.assertIn(review.SEP, text_ma)
+        self.assertIn("逐批核对份额类别、确认日及适用费率", text_ma)
+        self.assertNotRegex(text_ma, r"满\s*[七7]\s*天.*免赎回费")
         self.assertIn("014320", text_ma)
         self.assertIn("016708", text_ma)
 
@@ -191,7 +194,7 @@ class FundReviewTests(unittest.TestCase):
             with self.subTest(field=field, value=value):
                 text = review.review(data, DAY)
                 self.assertIsNotNone(text)
-                self.assertIn("东方阿尔法科技智选C 025500｜破位控险复核", text)
+                self.assertIn("▸ 东方阿尔法科技智选C 025500\n  【提示】破位控险复核", text)
                 self.assertTrue("人工核对" in text or "数据未到" in text)
 
         # Dividend rolled onto day 11 (rows[10]) must NOT block other 3 funds or crash recovery
@@ -224,9 +227,9 @@ class FundReviewTests(unittest.TestCase):
             self.assertEqual(review.run(datetime(2026, 12, 23, 21), DAY), "accepted")
         bot.from_env.return_value.send.assert_called_once()
         _, body = bot.from_env.return_value.send.call_args.args
-        self.assertIn("025500｜破位控险复核", body)
+        self.assertIn("▸ 东方阿尔法科技智选C 025500\n  【提示】破位控险复核", body)
         for code in ("011840", "014320", "016708"):
-            self.assertIn(f"{code}：人工核对", body)
+            self.assertIn(f"{code}\n  人工核对（", body)
         self.assertNotIn("invalid-", body)
 
     @patch.object(review, "QQBot")
@@ -239,9 +242,9 @@ class FundReviewTests(unittest.TestCase):
         fetch.side_effect = data.__getitem__
         preview = review.run(datetime(2026, 12, 23, 21))
         self.assertIn("无新增触发", preview)
-        self.assertIn("025500：100（0.00%）｜观察不动", preview)
+        self.assertIn("025500\n  净值 100（0.00%）｜观察不动", preview)
         for code in ("011840", "014320", "016708"):
-            self.assertIn(f"{code}：人工核对", preview)
+            self.assertIn(f"{code}\n  人工核对（", preview)
         self.assertNotIn("NaN", preview)
         bot.from_env.assert_not_called()
 
