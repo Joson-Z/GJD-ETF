@@ -283,7 +283,8 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual((rc, err.getvalue()), (0, ""))
             return loads(out.getvalue())
         self.assertEqual(run(bundle())["status"], "GREY")
-        self.assertEqual(run(packet())["status"], "GREEN")
+        self.assertEqual(run(packet())["journal_scope"], "missing")
+        self.assertEqual(run(packet())["status"], "GREY")
         self.assertEqual(run(bundle("red"))["status"], "RED")
         self.assertEqual(before, self.file.read_bytes())
 

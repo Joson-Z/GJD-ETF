@@ -45,12 +45,14 @@ def _brief_output(args):
         cases = (args.case,) if args.case else (("mixed",) if args.format == "html" else tuple(CASES))
         reports = [demo(name, **args_for_report) for name in cases]
     else:
-        args_for_report["require_sources"] = True
+        args_for_report.update(require_sources=True, require_journal=True)
+
         def read(path):
             return loads(local_path(path).read_text(encoding="utf-8-sig"))
         with Ledger(args.db, readonly=True) as reader:
+            reader.pin_read()
             old = from_bundle(reader, read(args.prior_input), **args_for_report) if args.prior_input else None
-            reports = [from_bundle(reader, read(args.input), previous=old, **args_for_report)]
+            reports = [from_bundle(reader, read(args.input), previous=old, latest=True, **args_for_report)]
     if args.format == "html":
         return render_html(reports[0])
     if args.format == "markdown":

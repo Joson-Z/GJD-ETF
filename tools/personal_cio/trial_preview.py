@@ -190,6 +190,7 @@ def render_preview(rows):
     nav, body = [], []
     for i, (brief, ok) in enumerate(rows):
         require(ok is True and brief.synthetic and not brief.include_amounts and sources_complete(brief.source_checks)
+                and brief.journal_scope == "captured"
                 and brief.as_of == DAYS[i+1] and brief.status in STATES, "verified synthetic sessions only")
         label = brief.as_of[5:].replace("-", "/")
         nav.append(f'<button aria-controls="d{i}" aria-pressed="{str(i==0).lower()}">第{i+1}日<span>{label}</span></button>')

@@ -47,6 +47,13 @@ def visible_journal(events, snapshot):
     return _visible(events, getattr(snapshot, "journal_receipt", None), snapshot.cutoff_at)
 
 
+def verify_prior_capture(ledger, receipt):
+    """Reject previous reports from different journals even when row counts agree."""
+    require(isinstance(ledger, Ledger) and ledger.readonly and type(receipt) is JournalReceipt,
+            "expected prior journal capture")
+    _visible(ledger.history(), receipt, instant(receipt.cutoff_at))
+
+
 @dataclass(frozen=True, kw_only=True)
 class Position(Lot):
     valuation_tag: str | None
@@ -303,6 +310,36 @@ def diff_valuations(earlier, later):
     require(earlier.as_of == later.as_of and earlier.cutoff_at <= later.cutoff_at,
             "expected ordered cutoffs on one value day")
     require(earlier.ledger_hash == later.ledger_hash, "ledger changed between valuations")
+    return _price_changes(earlier, later)
+
+
+def statement_only_revisions(earlier, later, events):
+    """Allow only an independently captured same-day statement between two marks.
+
+    Unlike diff_valuations, this requires the original journal to identify the
+    exact intervening rows. Never substitute a later receipt into an earlier mark.
+    """
+    _check(earlier)
+    _check(later)
+    require(isinstance(earlier, CapturedValuation) and isinstance(later, CapturedValuation)
+            and earlier.as_of == later.as_of and earlier.cutoff_at < later.cutoff_at
+            and earlier.corrected_through == later.corrected_through, "ledger changed between valuations")
+    closing = visible_journal(events, later)
+    opening = visible_journal(closing, earlier)
+    appended = closing[len(opening):]
+    require(appended and all(r["kind"] == "statement" and r["day"] == later.as_of for r in appended),
+            "ledger changed between valuations")
+    for mark, prefix in ((earlier, opening), (later, closing)):
+        require(journal_view(prefix, mark.as_of, mark.corrected_through)[1] == mark.ledger_hash,
+                "journal version mismatch")
+    require(earlier.cash == later.cash and earlier.accounts == later.accounts
+            and [(s.symbol, s.shares, s.locked_shares, s.cost_basis) for s in earlier.symbols] ==
+                [(s.symbol, s.shares, s.locked_shares, s.cost_basis) for s in later.symbols],
+            "statement changed the portfolio")
+    return _price_changes(earlier, later)
+
+
+def _price_changes(earlier, later):
     before = {s.symbol: s for s in earlier.symbols}
     revisions = []
     with localcontext(CALC):

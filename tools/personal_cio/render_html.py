@@ -85,6 +85,10 @@ def render_html(brief, *, rendered_at=None, stale_after_hours=24):
     title, summary = brief.title.split("｜", 1)
     mode = "本机完整版" if brief.include_amounts else "脱敏摘要"
     context = "合成演练" if brief.synthetic else "仅限离线查看"
+    if brief.journal_scope == "captured":
+        context += " · 账本时点已核"
+    elif brief.journal_scope == "missing":
+        context += " · 账本时点未核"
     content = []
     for i, (heading, text) in enumerate(blocks, 1):
         style = ' class="action"' if i == 1 else ""

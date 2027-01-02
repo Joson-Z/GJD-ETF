@@ -168,6 +168,7 @@ def replay_exercise(folder):
     previous_mark = previous_report = None
     results = []
     with Ledger(inputs["ledger"], readonly=True) as reader:
+        reader.pin_read()
         for packet, day, ref in zip(packets, DAYS, rules["journal_receipts"]):
             cutoff = day+"T21:00:00+08:00"
             rows = packet_rows(packet, day, cutoff, origin="synthetic")
@@ -186,7 +187,7 @@ def replay_exercise(folder):
                 scenario = stress_test(risk, rules["scenario"])
                 report = build_brief(mark, attr, risk, scenario=scenario, registered_plans=rules["plans"],
                                      signal_receipts=rules["signal_receipts"].get(day, []),
-                                     previous=previous_report, synthetic=True)
+                                     previous=previous_report, synthetic=True, require_journal=True)
                 balanced = attr.opening_verified and attr.externally_verified and not attr.blocked_by
                 results.append((report, balanced))
                 previous_report = report

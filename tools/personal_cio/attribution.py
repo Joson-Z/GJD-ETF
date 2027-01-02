@@ -8,7 +8,8 @@ from .book import Book
 from .ledger import Ledger, fingerprint
 from .models import CALC, ZERO, dumps, require
 from .reconcile import reconcile
-from .valuation import ValuationRevision, diff_valuations, journal_view, verified_prices, visible_journal
+from .valuation import (CapturedValuation, ValuationRevision, diff_valuations, journal_view,
+                        statement_only_revisions, verified_prices, visible_journal)
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class Attribution:
     accounting_status: str
     externally_verified: bool
     opening_verified: bool
+    journal_captured: bool
     reference_only: bool
     opening: Decimal | None
     closing: Decimal | None
@@ -202,10 +204,19 @@ def _attribute(events, previous, current, flows_at_close, earlier_mark):
     require(start < end and previous.cutoff_at <= current.cutoff_at, "unordered attribution endpoints")
     require(_policy(previous) == _policy(current), "incompatible valuation policies")
     config_hash = fingerprint(dumps(("B3.1", _policy(current), flows_at_close)))
+    endpoints = [previous, current] if earlier_mark is None else [previous, earlier_mark, current]
+    captured = all(isinstance(v, CapturedValuation) for v in endpoints)
+    if captured:
+        for a, b in zip(endpoints, endpoints[1:]):
+            require(a.cutoff_at < b.cutoff_at and a.journal_receipt.event_count <= b.journal_receipt.event_count,
+                    "unordered journal captures")
     revisions = ()
     if earlier_mark is not None:
         require(_policy(current) == _policy(earlier_mark), "revision policy mismatch")
-        revisions = diff_valuations(earlier_mark, current)
+        if captured and earlier_mark.ledger_hash != current.ledger_hash:
+            revisions = statement_only_revisions(earlier_mark, current, events)
+        else:
+            revisions = diff_valuations(earlier_mark, current)
     events = visible_journal(events, current)
     if earlier_mark is not None:
         visible_journal(events, earlier_mark)
@@ -264,7 +275,7 @@ def _attribute(events, previous, current, flows_at_close, earlier_mark):
         start=start, end=end, start_cutoff=previous.cutoff_at, end_cutoff=current.cutoff_at,
         opening_hash=previous.snapshot_hash, closing_hash=current.snapshot_hash, config_hash=config_hash,
         accounting_status=status, externally_verified=status in ("verified", "rounding_diff"),
-        opening_verified=opening_verified,
+        opening_verified=opening_verified, journal_captured=captured,
         reference_only=reference, opening=opening, closing=closing, external_net_flow=flow,
         sealed_difference=bridge.sealed_historical_diff, investment_pnl=pnl, cash_interest=interest,
         confirmed=sum((e.daily_pnl for e in entries if e.layer == "confirmed"), ZERO),

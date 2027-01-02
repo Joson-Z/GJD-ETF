@@ -69,6 +69,11 @@ class Ledger:
     def close(self):
         self._db.close()
 
+    def pin_read(self):
+        """Keep multiple versions of one brief on the same SQLite read transaction until close."""
+        require(self.readonly and not self._db.in_transaction, "fresh read-only journal required")
+        self._db.execute("BEGIN")
+
     def history(self):
         result = []
         for seq, uid, body, digest in self._db.execute(

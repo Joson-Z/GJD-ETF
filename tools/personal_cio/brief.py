@@ -14,7 +14,7 @@ from .risk import RiskReport
 from .signal_receipts import ISSUES, SourceCheck, verify_sources
 from .signals import Item, Signal, match_signals
 from .stress import ScenarioResult
-from .valuation import _check
+from .valuation import JournalReceipt, _check
 
 SESSIONS = {"pre_open": "盘前", "intraday": "盘中", "post_close": "盘后"}
 STATES = {"RED": "🔴 复核日", "GREY": "⚪ 未知日", "YELLOW": "🟡 观察日", "GREEN": "🟢 休战日"}
@@ -78,6 +78,8 @@ class BriefReport:
     unregistered: tuple[str, ...]
     redemption_lots: tuple[RedemptionLot, ...]
     source_checks: tuple[SourceCheck, ...]
+    journal_scope: str
+    last_capture: JournalReceipt | None
     report_hash: str
 
 
@@ -315,7 +317,7 @@ def _rules(changes, risk, match, scenario, session, full, cutoff, checks):
 def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, registered_plans=(),
                 session="post_close", cutoff_at=None, prior_open_items=(), previous=None,
                 include_amounts=False, stale_after_hours=24, max_intraday_minutes=15, synthetic=False,
-                signal_receipts=None):
+                signal_receipts=None, require_journal=False):
     """None selects the legacy rules-only API. CLI brief and trial always require external receipts."""
     _check(snapshot)
     _integrity(risk, RiskReport)
@@ -326,6 +328,7 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
     require(isinstance(session, str) and session in SESSIONS, "unknown briefing session")
     cutoff = instant(cutoff_at if cutoff_at is not None else snapshot.cutoff_at)
     require(type(synthetic) is bool, "explicit exercise mode required")
+    require(type(require_journal) is bool, "invalid journal verification mode")
     deadline = _fresh_until(snapshot, stale_after_hours, max_intraday_minutes)
     stale = cutoff > deadline
     if scenario is not None:
@@ -352,6 +355,17 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
     states = tuple((c.rule+"/"+c.subject, c.status) for c in risk.checks if c.rule != "holding_days")
     changes = tuple(_changes(states, previous, match))
     scope = tuple(_unknown(snapshot, attribution, risk, scenario, match, stale, session))
+    enforce = require_journal or (previous and previous.journal_scope != "legacy")
+    journal_scope = "captured" if attribution.journal_captured else "missing" if enforce else "legacy"
+    last_capture = previous.last_capture if previous else None
+    if attribution.journal_captured:
+        receipt = snapshot.journal_receipt
+        if last_capture:
+            require(receipt == last_capture or (receipt.cutoff_at > last_capture.cutoff_at
+                    and receipt.event_count >= last_capture.event_count), "capture sequence conflict")
+        last_capture = receipt
+    if journal_scope == "missing":
+        scope += ("缺少账本时点回执，不能确定当时可见的流水，暂缓账户归因",)
     scope += tuple(SOURCES[c.source]+ISSUES[c.state]+"，补核来源后重算"
                    for c in checks if c.state != "ok")
     reference = risk.reference_only or attribution.reference_only
@@ -372,9 +386,10 @@ def build_brief(snapshot, attribution, risk, signals=(), *, scenario=None, regis
                        synthetic=synthetic,
                        snapshot_hash=snapshot.snapshot_hash, include_amounts=include_amounts,
                        action=_action(status, risk, match, session, snapshot.cutoff_at, include_amounts, reference),
-                       impact=_impact(attribution, risk, session, include_amounts),
+                       impact=("待核对期初、期末及所用盘中账本回执。" if journal_scope == "missing"
+                               else _impact(attribution, risk, session, include_amounts)),
                        rules=_rules(changes, risk, match, scenario, session, include_amounts, cutoff, checks),
-                       source_checks=checks,
+                       source_checks=checks, journal_scope=journal_scope, last_capture=last_capture,
                        unknown_scope=scope, rule_changes=changes, risk_states=states,
                        items=match.items, open_items=match.open_items, new_events=match.new_events,
                        expired_signals=match.expired_signals, closed_signals=match.closed_signals,
