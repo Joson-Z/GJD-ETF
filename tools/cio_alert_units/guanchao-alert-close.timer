@@ -1,0 +1,12 @@
+[Unit]
+Description=Guanchao close poll evidence (Shanghai weekdays)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 14:59:50 Asia/Shanghai
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=false
+Unit=guanchao-alert-close.service
+
+[Install]
+WantedBy=timers.target

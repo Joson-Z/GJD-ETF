@@ -1,0 +1,21 @@
+[Unit]
+Description=Retain verified Guanchao closing alert polls locally
+
+[Service]
+Type=oneshot
+User=guanchao-alert-close
+WorkingDirectory=/opt/guanchao-alert-close
+ExecStart=/opt/guanchao-alert-close/.venv/bin/python -B -m tools.cio_alert_close watch --monitor-db /srv/guanchao/monitor-ro/monitor.sqlite --output-dir /var/lib/guanchao-alert-close
+StateDirectory=guanchao-alert-close
+StateDirectoryMode=0700
+ReadOnlyPaths=/srv/guanchao/monitor-ro
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
+MemoryMax=128M
+CPUQuota=25%
+TimeoutStartSec=110
+Restart=no

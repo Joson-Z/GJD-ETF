@@ -23,6 +23,43 @@ ISSUES = {"missing": "缺回执", "invalid": "回执与明细不符", "duplicate
           "late": "截止时尚不可见", "expired": "来源已过期", "early": "缺收盘后更新",
           "rollback": "来源时间倒退", "conflict": "同一时点出现不同版本"}
 
+# Keep this verifier pure. The export test pins these ranges to etf_monitor.calendar.OFFICIAL.
+_HOLIDAYS = {
+    2025: ("01-01", "01-28/02-04", "04-04/04-06", "05-01/05-05", "05-31/06-02", "10-01/10-08"),
+    2026: ("01-01/01-03", "02-15/02-23", "04-04/04-06", "05-01/05-05", "06-19/06-21",
+           "09-25/09-27", "10-01/10-07"),
+    2027: ("01-01/01-03", "02-05/02-13", "04-03/04-05", "05-01/05-05", "06-09",
+           "09-15", "10-01/10-07"),
+}
+
+
+def _open(day):
+    md = day.isoformat()[5:]
+    return day.weekday() < 5 and not any(h[:5] <= md <= h[-5:] for h in _HOLIDAYS[day.year])
+
+
+def source_deadline(updated):
+    """Same version at close and next pre-open. Unknown years never extend the clock."""
+    stamp = datetime.fromisoformat(updated)
+    normal = (stamp + timedelta(days=1)).isoformat()
+    day = stamp.date()
+    if stamp.hour < 15 or day.year not in _HOLIDAYS or not _open(day):
+        return normal
+    day += timedelta(days=1)
+    while day.year in _HOLIDAYS and not _open(day):
+        day += timedelta(days=1)
+    if day.year not in _HOLIDAYS:
+        return normal
+    return max(normal, day.isoformat()+"T09:29:59.999999+08:00")
+
+
+def source_current(updated, expires, cutoff, session):
+    if cutoff > expires:
+        return False
+    if datetime.fromisoformat(cutoff) - datetime.fromisoformat(updated) <= timedelta(days=1):
+        return True
+    return session == "pre_open" and cutoff[:10] == source_deadline(updated)[:10]
+
 
 @dataclass(frozen=True)
 class SourceCheck:
@@ -64,11 +101,18 @@ def _verify(header, rows, synthetic):
     require(type(header["row_count"]) is int and header["row_count"] == len(rows)
             and (header["state"] != "error" or not rows), "signal count mismatch")
     day = iso(header["as_of"])
-    updated, observed, expires = (instant(header[k]) for k in ("updated_at", "observed_at", "valid_until"))
-    require(updated[:10] == day and updated <= observed and updated <= expires, "invalid source chronology")
-    require(datetime.fromisoformat(expires)-datetime.fromisoformat(updated) <= timedelta(days=1),
-            "unbounded source lifetime")
+    observed = instant(header["observed_at"])
     body = {k: header[k] for k in FIELDS-{"digest"}}
+    if (not synthetic and header["state"] == "error" and header["updated_at"] is None
+            and header["valid_until"] is None):
+        # A missing file has no upstream clock. Validate the empty gap's shape
+        # and checksum, never accept rows or advance the last good source cursor.
+        require(day <= observed[:10] and header["digest"] == receipt_digest(body, []),
+                "invalid unclocked source error")
+        return day, None, observed, None, None
+    updated, expires = instant(header["updated_at"]), instant(header["valid_until"])
+    require(updated[:10] == day and updated <= observed and updated <= expires, "invalid source chronology")
+    require(expires <= source_deadline(updated), "unbounded source lifetime")
     require(header["digest"] == receipt_digest(body, rows), "invalid receipt digest")
     seen, symbols = set(), {}
     for row in rows:
@@ -102,6 +146,8 @@ def _inspect(feed, receipts, rows, previous, day, cutoff, session, synthetic, mi
         return gap("late")
     if value_day != day:
         return gap("wrong_day")
+    if updated is None:
+        return gap("error")
     if session != "intraday" and updated[11:16] < "15:00":
         return gap("early")
     if previous and previous.last_update:
@@ -118,7 +164,7 @@ def _inspect(feed, receipts, rows, previous, day, cutoff, session, synthetic, mi
             return gap("expired")
         expires = min(expires, (datetime.fromisoformat(updated)+timedelta(minutes=minutes)).isoformat(),
                       day+"T14:59:59.999999+08:00")
-    if expires < cutoff:
+    if not source_current(updated, expires, cutoff, session):
         return gap("expired")
     return SourceCheck(feed, "ok", value_day, updated, observed, expires, len(rows), header["digest"],
                        updated, version, observed)
